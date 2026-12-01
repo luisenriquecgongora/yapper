@@ -67,7 +67,12 @@ def test_png_ico_icns_and_svg_headers_are_valid():
         assert bpp == 32
         assert dim_w == dim_h
         seen_dims.append(256 if dim_w == 0 else dim_w)
-        assert ico_data[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        frame = ico_data[offset : offset + size_bytes]
+        if dim_w == 0:
+            assert frame[:8] == b"\x89PNG\r\n\x1a\n"
+        else:
+            dib_size, dib_w, dib_h, dib_planes, dib_bpp = struct.unpack("<IIIHH", frame[:16])
+            assert (dib_size, dib_w, dib_h, dib_planes, dib_bpp) == (40, dim_w, dim_w * 2, 1, 32)
         assert size_bytes > 0
     assert seen_dims == [16, 24, 32, 48, 64, 128, 256]
 

@@ -123,15 +123,63 @@ def encode_png(size: int) -> bytes:
     )
 
 
+def _encode_ico_dib(size: int) -> bytes:
+    """Encode a 32-bit BGRA BMP/DIB frame with 1-bit AND mask for Windows ICO."""
+    rgba = render_rgba(size)
+    stride = size * 4
+
+    # XOR bitmap: bottom-up 32-bit BGRA rows
+    xor_rows = bytearray()
+    for y in range(size - 1, -1, -1):
+        row = rgba[y * stride : (y + 1) * stride]
+        for x in range(0, stride, 4):
+            r, g, b, a = row[x], row[x + 1], row[x + 2], row[x + 3]
+            xor_rows.extend((b, g, r, a))
+
+    # AND mask: bottom-up 1-bit rows padded to 4-byte boundary (1 = transparent)
+    and_row_bytes = ((size + 31) // 32) * 4
+    and_rows = bytearray()
+    for y in range(size - 1, -1, -1):
+        row = rgba[y * stride : (y + 1) * stride]
+        mask_row = bytearray(and_row_bytes)
+        for x in range(size):
+            alpha = row[x * 4 + 3]
+            if alpha == 0:
+                mask_row[x // 8] |= 1 << (7 - (x % 8))
+        and_rows.extend(mask_row)
+
+    image_size = len(xor_rows) + len(and_rows)
+    header = struct.pack(
+        "<IIIHHIIIIII",
+        40,              # biSize (BITMAPINFOHEADER)
+        size,            # biWidth
+        size * 2,        # biHeight (XOR + AND)
+        1,               # biPlanes
+        32,              # biBitCount
+        0,               # biCompression (BI_RGB)
+        image_size,      # biSizeImage
+        0,               # biXPelsPerMeter
+        0,               # biYPelsPerMeter
+        0,               # biClrUsed
+        0,               # biClrImportant
+    )
+    return header + bytes(xor_rows) + bytes(and_rows)
+
+
 def encode_ico(sizes: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)) -> bytes:
-    """Encode a multi-resolution Windows ICO container embedding crisp PNG frames."""
-    frames = [(s, encode_png(s)) for s in sizes]
+    """Encode a multi-resolution Windows ICO container.
+
+    Uses standard 32-bit BGRA DIB/BMP frames for sizes < 256 (maximum
+    compatibility with Windows Explorer, .lnk shortcuts, PyInstaller, and
+    Tkinter iconbitmap) and PNG encoding for 256x256.
+    """
+    frames = [(s, encode_png(s) if s >= 256 else _encode_ico_dib(s)) for s in sizes]
     header = struct.pack("<HHH", 0, 1, len(frames))
     directory = bytearray()
     payload = bytearray()
     offset = 6 + 16 * len(frames)
 
-    for size, png_bytes in frames:
+    for size, frame_bytes in frames:
         dim = 0 if size >= 256 else size
         directory.extend(
             struct.pack(
@@ -142,12 +190,12 @@ def encode_ico(sizes: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)) -> bytes
                 0,
                 1,
                 32,
-                len(png_bytes),
+                len(frame_bytes),
                 offset,
             )
         )
-        payload.extend(png_bytes)
-        offset += len(png_bytes)
+        payload.extend(frame_bytes)
+        offset += len(frame_bytes)
 
     return header + bytes(directory) + bytes(payload)
 
