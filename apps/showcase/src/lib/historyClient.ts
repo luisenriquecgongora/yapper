@@ -213,16 +213,54 @@ export async function deleteHistoryEntry(id: number, mode: HistoryStorageMode): 
   writeLocalEntries(remaining);
 }
 
-export async function clearHistoryEntries(mode: HistoryStorageMode): Promise<void> {
-  if (mode === 'sqlite') {
+export async function flushHistoryEntries(
+  mode?: HistoryStorageMode,
+  olderThanDays?: number
+): Promise<{ cleared: number }> {
+  let engineCleared = 0;
+
+  // Flush local SQLite engine when active (or when mode is unspecified and engine is reachable)
+  if (mode === 'sqlite' || mode === undefined) {
+    const qs = olderThanDays !== undefined ? `?older_than_days=${Math.max(0, Math.floor(olderThanDays))}` : '';
     try {
-      const res = await fetchWithTimeout(`${getEngineBaseUrl()}/api/history`, {
-        method: 'DELETE',
+      const res = await fetchWithTimeout(`${getEngineBaseUrl()}/api/history/flush${qs}`, {
+        method: 'POST',
       });
-      if (res.ok) return;
+      if (res.ok) {
+        const data = (await res.json()) as { cleared?: number };
+        engineCleared = Number(data.cleared || 0);
+      }
     } catch {
-      // Fall through to local cleanup
+      try {
+        const res = await fetchWithTimeout(`${getEngineBaseUrl()}/api/history${qs}`, {
+          method: 'DELETE',
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { cleared?: number };
+          engineCleared = Number(data.cleared || 0);
+        }
+      } catch {
+        // Engine offline; continue to local cleanup
+      }
     }
   }
-  writeLocalEntries([]);
+
+  // Always clear matching browser localStorage entries so nothing lingers offline
+  const existing = readLocalEntries();
+  let localCleared = 0;
+  if (olderThanDays !== undefined) {
+    const cutoffMs = Date.now() - Math.max(0, Math.floor(olderThanDays)) * 86_400_000;
+    const kept = existing.filter((entry) => entry.created_at_ms >= cutoffMs);
+    localCleared = existing.length - kept.length;
+    writeLocalEntries(kept);
+  } else {
+    localCleared = existing.length;
+    writeLocalEntries([]);
+  }
+
+  return { cleared: mode === 'sqlite' ? engineCleared : Math.max(engineCleared, localCleared) };
+}
+
+export async function clearHistoryEntries(mode: HistoryStorageMode): Promise<void> {
+  await flushHistoryEntries(mode);
 }

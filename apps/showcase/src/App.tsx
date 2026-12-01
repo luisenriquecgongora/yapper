@@ -3,7 +3,7 @@ import { TalkOrb, LocalModelCard, useTalk } from '@yapper/react';
 import { ModelSize } from '@yapper/core';
 import { APP_VERSION, GIT_HASH, RECENT_COMMITS, CommitEntry } from './buildInfo';
 import { HistoryDrawer } from './components/HistoryDrawer';
-import { addHistoryEntry } from './lib/historyClient';
+import { addHistoryEntry, flushHistoryEntries } from './lib/historyClient';
 
 function parseCommitType(msg: string): { type: string; title: string; colorClass: string } {
   const match = msg.match(/^([a-z]+)(\(.*?\))?:\s*(.*)$/i);
@@ -345,6 +345,8 @@ export function App() {
   const [historyDrawerRendered, setHistoryDrawerRendered] = useState<boolean>(false);
   const [historyDrawerVisible, setHistoryDrawerVisible] = useState<boolean>(false);
   const [historyRefreshKey, setHistoryRefreshKey] = useState<number>(0);
+  const [confirmSettingsFlush, setConfirmSettingsFlush] = useState<boolean>(false);
+  const [settingsFlushNotice, setSettingsFlushNotice] = useState<string | null>(null);
 
   const [showMenuDrawer, setShowMenuDrawer] = useState<boolean>(false);
   const [menuDrawerRendered, setMenuDrawerRendered] = useState<boolean>(false);
@@ -420,11 +422,25 @@ export function App() {
   };
 
   const closeSettingsDrawer = () => {
+    setConfirmSettingsFlush(false);
     setSettingsDrawerVisible(false);
     setTimeout(() => {
       setSettingsDrawerRendered(false);
       setShowSettingsDrawer(false);
     }, 300);
+  };
+
+  const handleSettingsFlushHistory = async () => {
+    if (!confirmSettingsFlush) {
+      setConfirmSettingsFlush(true);
+      window.setTimeout(() => setConfirmSettingsFlush(false), 3500);
+      return;
+    }
+    setConfirmSettingsFlush(false);
+    const { cleared } = await flushHistoryEntries();
+    setHistoryRefreshKey((k) => k + 1);
+    setSettingsFlushNotice(`Flushed ${cleared} ✓`);
+    window.setTimeout(() => setSettingsFlushNotice(null), 2200);
   };
 
   const openHistoryDrawer = () => {
@@ -2859,10 +2875,21 @@ python clients/desktop_hud.py`}</pre>
               </div>
 
               {/* Drawer Footer */}
-              <div className="pt-4 border-t border-[#D7C3AF]/80 flex items-center justify-between text-xs text-[#8C776E] font-mono">
-                <span className="text-[11px] text-[#8C776E]">
-                  Active: <strong className="text-[#251C17]">{preferredEngine === 'browser' ? 'Native 0ms' : `Whisper (${modelSize})`}</strong>
-                </span>
+              <div className="pt-4 border-t border-[#D7C3AF]/80 flex items-center justify-between gap-2 text-xs text-[#8C776E] font-mono">
+                <button
+                  type="button"
+                  onClick={() => void handleSettingsFlushHistory()}
+                  className={`px-3 py-1.5 rounded-xl border transition-colors cursor-pointer text-[11px] ${
+                    settingsFlushNotice
+                      ? 'border-[#2E7D32] text-[#2E7D32] bg-[#FAF6EE]'
+                      : confirmSettingsFlush
+                      ? 'border-[#C23B22] bg-[#FCEBE9] text-[#C23B22] font-semibold'
+                      : 'border-[#D7C3AF] bg-[#FAF6EE] text-[#736056] hover:border-[#C23B22] hover:text-[#C23B22]'
+                  }`}
+                  title="Permanently flush all local dictation history"
+                >
+                  {settingsFlushNotice || (confirmSettingsFlush ? 'Confirm Flush?' : 'Flush History')}
+                </button>
                 <button
                   type="button"
                   onClick={closeSettingsDrawer}

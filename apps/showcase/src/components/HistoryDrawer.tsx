@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  clearHistoryEntries,
   deleteHistoryEntry,
   fetchHistoryPage,
+  flushHistoryEntries,
   formatRelativeTimestamp,
   HistoryEntry,
   HistoryStorageMode,
@@ -35,6 +35,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
+  const [flushNotice, setFlushNotice] = useState<string | null>(null);
 
   // Debounce search input
   useEffect(() => {
@@ -95,13 +96,15 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   const handleClear = async () => {
     if (!confirmClear) {
       setConfirmClear(true);
-      window.setTimeout(() => setConfirmClear(false), 3000);
+      window.setTimeout(() => setConfirmClear(false), 3500);
       return;
     }
     setConfirmClear(false);
-    await clearHistoryEntries(storageMode);
+    const { cleared } = await flushHistoryEntries(storageMode);
     setPage(1);
     await loadPage();
+    setFlushNotice(`Flushed ${cleared} item${cleared === 1 ? '' : 's'} ✓`);
+    window.setTimeout(() => setFlushNotice(null), 2500);
   };
 
   return (
@@ -283,18 +286,39 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               </button>
             </div>
 
+            {flushNotice && (
+              <div className="rounded-xl border border-[#2E7D32]/30 bg-[#FAF6EE] px-3 py-1.5 text-[11px] font-mono text-[#2E7D32] text-center">
+                {flushNotice}
+              </div>
+            )}
+
             <div className="flex items-center justify-between text-xs font-mono">
               <button
                 type="button"
                 disabled={total === 0}
                 onClick={() => void handleClear()}
-                className={`px-3 py-1.5 rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   confirmClear
                     ? 'border-[#C23B22] bg-[#FCEBE9] text-[#C23B22] font-semibold'
                     : 'border-[#D7C3AF] bg-[#FAF6EE] text-[#736056] hover:border-[#C23B22] hover:text-[#C23B22]'
                 }`}
+                title="Permanently flush all spoken dictation history"
               >
-                {confirmClear ? 'Confirm Clear?' : 'Clear All'}
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4h8v2" />
+                  <path d="M19 6l-1 14H6L5 6" />
+                </svg>
+                <span>{confirmClear ? 'Confirm Flush?' : 'Flush History'}</span>
               </button>
 
               <button
