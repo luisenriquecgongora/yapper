@@ -151,7 +151,8 @@ Synchronized automatically via `AFTER INSERT`, `AFTER DELETE`, and `AFTER UPDATE
 | `GET /api/history` | `page` (default `1`), `page_size` (`1..100`, default `10`), `before_id` (optional int cursor), `q` (optional search string) | `200 OK` `{ items, total, page, page_size, total_pages, has_prev, has_next, next_cursor }` |
 | `POST /api/history` | JSON `{ text, raw_text?, language?, model?, backend?, duration_ms? }` | `201 Created` `{ item }` |
 | `DELETE /api/history/{item_id}` | Path `item_id: int` | `200 OK` `{ deleted: true, id }` or `404 Not Found` |
-| `DELETE /api/history` | — | `200 OK` `{ cleared: <count> }` |
+| `DELETE /api/history` | Optional `older_than_days` (int) | `200 OK` `{ flushed: true, cleared: <count> }` (runs `VACUUM` + WAL truncate on full flush) |
+| `POST /api/history/flush` | Optional `older_than_days` query/JSON | `200 OK` `{ flushed: true, cleared: <count> }` (explicit flush endpoint) |
 | `POST /api/transcribe` | Existing params + `save_history` (bool, default `true`) | Unchanged response; saves utterance to SQLite when `HISTORY_ENABLED && save_history` |
 
 Origin security inherits `services/yapper-engine`'s existing localhost-only + `CORS_ORIGINS` middleware.
@@ -196,4 +197,4 @@ Origin security inherits `services/yapper-engine`'s existing localhost-only + `C
 1. **100% On-Device Persistence:** Transcript history never leaves the machine; audio waveforms are **never** stored in SQLite.
 2. **File Permissions:** Database directory and file are created in the user's home cache (`~/.cache/yapper/history.db`, `0600` on POSIX) and overridable via `YAPPER_HISTORY_DB`.
 3. **Opt-Out Switch:** `HISTORY_ENABLED=false` disables engine persistence immediately.
-4. **Full User Control:** Every item has a 1-click delete button plus a clear-all action.
+4. **Full User Control & Secure Flush:** Every item has a 1-click delete button (`PRAGMA secure_delete = ON` zeroes deleted SQLite pages immediately), both the History and Settings drawers include a two-step **Flush History** control that runs `DELETE` + `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)` so purged text cannot linger in freelist or WAL pages, and power users can flush from the terminal via `python -m clients.hud.history --flush`.
