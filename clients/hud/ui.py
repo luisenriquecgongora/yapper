@@ -6,6 +6,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from typing import Any, Callable, Dict, Optional
 
@@ -15,6 +16,7 @@ from .config import (
     DEFAULT_HOTKEY,
     DEFAULT_HOTKEY_LABEL,
     EXPANDED_HEIGHT,
+    HISTORY_PAGE_SIZE,
     PILL_HEIGHT,
     PILL_WIDTH,
     SETTINGS_DIR,
@@ -22,6 +24,7 @@ from .config import (
     THEME,
 )
 from .hardware import get_system_specs
+from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility
 from .transcriber import TranscriptionClient
@@ -68,6 +71,7 @@ class YapperDesktopHUD:
         self.recorder = AudioRecorder()
         self.injector = TextInjector()
         self.transcriber = TranscriptionClient()
+        self.history_store = HistoryStore()
         self.system_specs = get_system_specs()
 
         # Load persisted preferences
@@ -75,6 +79,14 @@ class YapperDesktopHUD:
         self.current_model = saved.get("model", "tiny.en")
         self.current_language = saved.get("language", "en")
         self.is_settings_open = False
+        self.is_history_open = False
+        self.history_page = 1
+        self.history_query = ""
+        self._history_has_prev = False
+        self._history_has_next = False
+        self._history_search_after_id: Optional[str] = None
+        self._history_clear_confirm = False
+        self._history_clear_reset_id: Optional[str] = None
         self.is_model_ready = False
         self._pulse_state = False
         self.downloading_models: Dict[str, str] = {}
@@ -279,6 +291,30 @@ class YapperDesktopHUD:
         self.settings_btn.bind("<Enter>", _on_settings_enter)
         self.settings_btn.bind("<Leave>", _on_settings_leave)
 
+        # History icon-only button (directly next to Settings ⚙)
+        self.history_btn = tk.Canvas(
+            self.card,
+            width=22,
+            height=22,
+            bg=THEME["bg_card"],
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.history_btn.pack(side="right", padx=(2, 2))
+        self._draw_history_icon(THEME["text_subtle"], THEME["bg_card"])
+        self.history_btn.bind("<Button-1>", lambda e: self.toggle_history())
+
+        def _on_history_enter(e):
+            if not self.is_history_open:
+                self._draw_history_icon(THEME["text_primary"], THEME["bg_card_hover"])
+
+        def _on_history_leave(e):
+            if not self.is_history_open:
+                self._draw_history_icon(THEME["text_subtle"], THEME["bg_card"])
+
+        self.history_btn.bind("<Enter>", _on_history_enter)
+        self.history_btn.bind("<Leave>", _on_history_leave)
+
         # Cancel recording button (visible only while recording)
         self.cancel_btn = tk.Label(
             self.card,
@@ -296,7 +332,7 @@ class YapperDesktopHUD:
         self.cancel_btn.bind("<Button-1>", lambda e: self.cancel_recording())
         bind_hover(self.cancel_btn, THEME["bg_card"], THEME["btn_cancel_hover_bg"], THEME["text_muted"], THEME["accent_red"])
 
-        # Settings Drawer Frame (inside container, below pill)
+        # Drawer divider & drawers (inside container, below pill)
         self.drawer_divider = tk.Frame(self.container, bg=THEME["border_subtle"], height=1)
 
         self.settings_drawer = tk.Frame(
@@ -305,8 +341,35 @@ class YapperDesktopHUD:
             padx=10,
             pady=8,
         )
-
         self._build_settings_drawer_content()
+
+        self.history_drawer = tk.Frame(
+            self.container,
+            bg=THEME["bg_card"],
+            padx=10,
+            pady=8,
+        )
+        self._build_history_drawer_content()
+
+    def _draw_history_icon(self, stroke_color: str, bg_color: str) -> None:
+        """Render a crisp vector counterclockwise clock history icon (no text)."""
+        self.history_btn.config(bg=bg_color)
+        self.history_btn.delete("all")
+        # Open circular arc (counterclockwise sweep)
+        self.history_btn.create_arc(
+            4, 4, 18, 18,
+            start=150,
+            extent=-295,
+            style="arc",
+            outline=stroke_color,
+            width=1.6,
+        )
+        # Counterclockwise arrowhead at top-left
+        self.history_btn.create_line(4, 5, 4, 9, fill=stroke_color, width=1.6, capstyle="round")
+        self.history_btn.create_line(4, 9, 8, 9, fill=stroke_color, width=1.6, capstyle="round")
+        # Clock hands
+        self.history_btn.create_line(11, 7, 11, 11, fill=stroke_color, width=1.5, capstyle="round")
+        self.history_btn.create_line(11, 11, 14, 13, fill=stroke_color, width=1.5, capstyle="round")
 
     def _build_settings_drawer_content(self) -> None:
         """Construct drawer interior: header, hardware banner, models list, language selector, footer."""
@@ -666,6 +729,382 @@ class YapperDesktopHUD:
         compat_lbl.config(bg=card_bg)
 
     # -------------------------------------------------------------------------
+    # History Drawer Construction & Pagination
+    # -------------------------------------------------------------------------
+    def _build_history_drawer_content(self) -> None:
+        """Construct the paginated dictation history drawer interior."""
+        # 1. Header Row
+        header_frame = tk.Frame(self.history_drawer, bg=THEME["bg_card"])
+        header_frame.pack(fill="x", pady=(0, 6))
+
+        tk.Label(
+            header_frame,
+            text="DICTATION HISTORY",
+            font=("Segoe UI", 8, "bold"),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_card"],
+        ).pack(side="left")
+
+        self.history_count_label = tk.Label(
+            header_frame,
+            text="0",
+            font=("Segoe UI", 7, "bold"),
+            fg=THEME["text_secondary"],
+            bg=THEME["bg_card_hover"],
+            padx=5,
+            pady=0,
+        )
+        self.history_count_label.pack(side="left", padx=(6, 0))
+
+        collapse_btn = tk.Label(
+            header_frame,
+            text="▲ Hide",
+            font=("Segoe UI", 8),
+            fg=THEME["text_muted"],
+            bg=THEME["bg_card"],
+            cursor="hand2",
+            padx=4,
+        )
+        collapse_btn.pack(side="right")
+        collapse_btn.bind("<Button-1>", lambda e: self.close_history())
+        bind_hover(collapse_btn, THEME["bg_card"], THEME["bg_card"], THEME["text_muted"], THEME["accent_red"])
+
+        # 2. Search Bar (FTS5-backed, debounced)
+        search_frame = tk.Frame(
+            self.history_drawer,
+            bg=THEME["bg_banner"],
+            bd=1,
+            relief="solid",
+            padx=6,
+            pady=2,
+        )
+        search_frame.pack(fill="x", pady=(0, 6))
+
+        self.history_search_var = tk.StringVar(value="")
+        self.history_search_entry = tk.Entry(
+            search_frame,
+            textvariable=self.history_search_var,
+            font=("Segoe UI", 8),
+            fg=THEME["text_primary"],
+            bg=THEME["bg_banner"],
+            insertbackground=THEME["text_primary"],
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+        )
+        self.history_search_entry.pack(side="left", fill="x", expand=True)
+        self.history_search_entry.bind("<KeyRelease>", self._on_history_search_key)
+
+        self.history_search_clear_btn = tk.Label(
+            search_frame,
+            text="✕",
+            font=("Segoe UI", 8),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_banner"],
+            cursor="hand2",
+            padx=3,
+        )
+        self.history_search_clear_btn.bind("<Button-1>", lambda e: self._clear_history_search())
+        bind_hover(self.history_search_clear_btn, THEME["bg_banner"], THEME["bg_banner"], THEME["text_subtle"], THEME["accent_red"])
+
+        # 3. Paginated Transcript List Container
+        self.history_list_frame = tk.Frame(self.history_drawer, bg=THEME["bg_card"])
+        self.history_list_frame.pack(fill="both", expand=True, pady=(0, 6))
+
+        # 4. Pagination Controls Row
+        pager_frame = tk.Frame(self.history_drawer, bg=THEME["bg_card"])
+        pager_frame.pack(fill="x", pady=(0, 6))
+
+        self.history_prev_btn = tk.Label(
+            pager_frame,
+            text="‹ Prev",
+            font=("Segoe UI", 8, "bold"),
+            fg=THEME["text_primary"],
+            bg=THEME["bg_card_hover"],
+            padx=8,
+            pady=2,
+            cursor="hand2",
+        )
+        self.history_prev_btn.pack(side="left")
+        self.history_prev_btn.bind("<Button-1>", lambda e: self._history_prev_page())
+
+        self.history_page_label = tk.Label(
+            pager_frame,
+            text="Page 1 / 1",
+            font=("Segoe UI", 8),
+            fg=THEME["text_muted"],
+            bg=THEME["bg_card"],
+        )
+        self.history_page_label.pack(side="left", expand=True)
+
+        self.history_next_btn = tk.Label(
+            pager_frame,
+            text="Next ›",
+            font=("Segoe UI", 8, "bold"),
+            fg=THEME["text_primary"],
+            bg=THEME["bg_card_hover"],
+            padx=8,
+            pady=2,
+            cursor="hand2",
+        )
+        self.history_next_btn.pack(side="right")
+        self.history_next_btn.bind("<Button-1>", lambda e: self._history_next_page())
+
+        # 5. Footer Row
+        footer_frame = tk.Frame(self.history_drawer, bg=THEME["bg_card"])
+        footer_frame.pack(fill="x")
+
+        tk.Label(
+            footer_frame,
+            text="🔒 Local SQLite · On-Device",
+            font=("Segoe UI", 7, "italic"),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_card"],
+        ).pack(side="left")
+
+        done_btn = tk.Label(
+            footer_frame,
+            text="Done",
+            font=("Segoe UI", 8, "bold"),
+            fg=THEME["bg_card"],
+            bg=THEME["text_primary"],
+            cursor="hand2",
+            padx=10,
+            pady=2,
+        )
+        done_btn.pack(side="right")
+        done_btn.bind("<Button-1>", lambda e: self.close_history())
+        bind_hover(done_btn, THEME["text_primary"], THEME["accent_red"])
+
+        self.history_clear_btn = tk.Label(
+            footer_frame,
+            text="Clear",
+            font=("Segoe UI", 8),
+            fg=THEME["text_muted"],
+            bg=THEME["bg_card"],
+            cursor="hand2",
+            padx=6,
+            pady=2,
+        )
+        self.history_clear_btn.pack(side="right", padx=(0, 6))
+        self.history_clear_btn.bind("<Button-1>", lambda e: self._on_history_clear_clicked())
+
+    def _on_history_search_key(self, event=None) -> None:
+        query = self.history_search_var.get().strip()
+        if query:
+            self.history_search_clear_btn.pack(side="right")
+        else:
+            self.history_search_clear_btn.pack_forget()
+
+        if self._history_search_after_id is not None:
+            try:
+                self.root.after_cancel(self._history_search_after_id)
+            except Exception:
+                pass
+        self._history_search_after_id = self.root.after(180, self._apply_history_search)
+
+    def _apply_history_search(self) -> None:
+        self._history_search_after_id = None
+        self.history_query = self.history_search_var.get().strip()
+        self.history_page = 1
+        self._refresh_history_view()
+
+    def _clear_history_search(self) -> None:
+        self.history_search_var.set("")
+        self.history_search_clear_btn.pack_forget()
+        self.history_query = ""
+        self.history_page = 1
+        self._refresh_history_view()
+
+    def _history_prev_page(self) -> None:
+        if self._history_has_prev and self.history_page > 1:
+            self.history_page -= 1
+            self._refresh_history_view()
+
+    def _history_next_page(self) -> None:
+        if self._history_has_next:
+            self.history_page += 1
+            self._refresh_history_view()
+
+    def _copy_history_entry(self, text: str, copy_lbl: tk.Label) -> None:
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update()
+            copy_lbl.config(text="Copied ✓", fg=THEME["accent_green"])
+            self.root.after(1200, lambda: copy_lbl.winfo_exists() and copy_lbl.config(text="Copy", fg=THEME["text_muted"]))
+        except Exception as exc:
+            logger.warning("Failed to copy history entry: %s", exc)
+
+    def _delete_history_entry(self, entry_id: int) -> None:
+        try:
+            self.history_store.delete(entry_id)
+        except Exception as exc:
+            logger.warning("Failed to delete history entry %s: %s", entry_id, exc)
+        self._refresh_history_view()
+
+    def _reset_history_clear_confirm(self) -> None:
+        self._history_clear_confirm = False
+        self._history_clear_reset_id = None
+        if self.history_clear_btn.winfo_exists():
+            self.history_clear_btn.config(text="Clear", fg=THEME["text_muted"], bg=THEME["bg_card"])
+
+    def _on_history_clear_clicked(self) -> None:
+        if not self._history_clear_confirm:
+            self._history_clear_confirm = True
+            self.history_clear_btn.config(text="Confirm?", fg=THEME["accent_red"], bg=THEME["btn_cancel_hover_bg"])
+            self._history_clear_reset_id = self.root.after(3000, self._reset_history_clear_confirm)
+            return
+
+        if self._history_clear_reset_id is not None:
+            try:
+                self.root.after_cancel(self._history_clear_reset_id)
+            except Exception:
+                pass
+        self._reset_history_clear_confirm()
+        try:
+            self.history_store.clear()
+        except Exception as exc:
+            logger.warning("Failed to clear history: %s", exc)
+        self.history_page = 1
+        self._refresh_history_view()
+
+    def _refresh_history_view(self) -> None:
+        """Query the current SQLite page and render history cards and pagination state."""
+        for child in self.history_list_frame.winfo_children():
+            child.destroy()
+
+        try:
+            page_result = self.history_store.list_page(
+                page=self.history_page,
+                page_size=HISTORY_PAGE_SIZE,
+                query=self.history_query,
+            )
+        except Exception as exc:
+            logger.error("Failed to query history: %s", exc)
+            tk.Label(
+                self.history_list_frame,
+                text="Could not read local history database.",
+                font=("Segoe UI", 8),
+                fg=THEME["accent_red"],
+                bg=THEME["bg_card"],
+                pady=20,
+            ).pack(fill="both", expand=True)
+            return
+
+        self.history_page = page_result.page
+        self._history_has_prev = page_result.has_prev
+        self._history_has_next = page_result.has_next
+        self.history_count_label.config(text=str(page_result.total))
+
+        if not page_result.items:
+            empty_msg = (
+                f'No matches for "{self.history_query}"'
+                if self.history_query
+                else f"No dictations yet.\nPress {DEFAULT_HOTKEY_LABEL} and speak!"
+            )
+            tk.Label(
+                self.history_list_frame,
+                text=empty_msg,
+                font=("Segoe UI", 8, "italic"),
+                fg=THEME["text_subtle"],
+                bg=THEME["bg_card"],
+                justify="center",
+                pady=45,
+            ).pack(fill="both", expand=True)
+        else:
+            for entry in page_result.items:
+                self._render_history_card(entry)
+
+        total_pages_display = max(1, page_result.total_pages)
+        self.history_page_label.config(text=f"Page {page_result.page} / {total_pages_display}")
+
+        if page_result.has_prev:
+            self.history_prev_btn.config(fg=THEME["text_primary"], bg=THEME["bg_card_hover"], cursor="hand2")
+        else:
+            self.history_prev_btn.config(fg=THEME["border_subtle"], bg=THEME["bg_card"], cursor="arrow")
+
+        if page_result.has_next:
+            self.history_next_btn.config(fg=THEME["text_primary"], bg=THEME["bg_card_hover"], cursor="hand2")
+        else:
+            self.history_next_btn.config(fg=THEME["border_subtle"], bg=THEME["bg_card"], cursor="arrow")
+
+    def _render_history_card(self, entry: HistoryEntry) -> None:
+        """Render a compact warm-paper card for one historical utterance."""
+        card = tk.Frame(
+            self.history_list_frame,
+            bg=THEME["bg_banner"],
+            bd=1,
+            relief="solid",
+            padx=7,
+            pady=4,
+            cursor="hand2",
+        )
+        card.pack(fill="x", pady=2)
+
+        preview = entry.text if len(entry.text) <= 96 else f"{entry.text[:93].rstrip()}..."
+        text_lbl = tk.Label(
+            card,
+            text=preview,
+            font=("Segoe UI", 8),
+            fg=THEME["text_primary"],
+            bg=THEME["bg_banner"],
+            anchor="w",
+            justify="left",
+            wraplength=300,
+            cursor="hand2",
+        )
+        text_lbl.pack(fill="x")
+
+        meta_row = tk.Frame(card, bg=THEME["bg_banner"])
+        meta_row.pack(fill="x", pady=(2, 0))
+
+        rel_time = format_relative_time(entry.created_at_ms)
+        meta_parts = [rel_time]
+        if entry.model:
+            meta_parts.append(entry.model)
+        if entry.language:
+            meta_parts.append(entry.language)
+
+        tk.Label(
+            meta_row,
+            text=" · ".join(meta_parts),
+            font=("Segoe UI", 7),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_banner"],
+            anchor="w",
+        ).pack(side="left")
+
+        del_btn = tk.Label(
+            meta_row,
+            text="✕",
+            font=("Segoe UI", 7),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_banner"],
+            cursor="hand2",
+            padx=3,
+        )
+        del_btn.pack(side="right")
+        del_btn.bind("<Button-1>", lambda e, eid=entry.id: self._delete_history_entry(eid))
+        bind_hover(del_btn, THEME["bg_banner"], THEME["bg_banner"], THEME["text_subtle"], THEME["accent_red"])
+
+        copy_btn = tk.Label(
+            meta_row,
+            text="Copy",
+            font=("Segoe UI", 7, "bold"),
+            fg=THEME["text_muted"],
+            bg=THEME["bg_banner"],
+            cursor="hand2",
+            padx=4,
+        )
+        copy_btn.pack(side="right", padx=(0, 2))
+        copy_btn.bind("<Button-1>", lambda e, txt=entry.text, lbl=copy_btn: self._copy_history_entry(txt, lbl))
+        bind_hover(copy_btn, THEME["bg_banner"], THEME["bg_banner"], THEME["text_muted"], THEME["accent_red"])
+
+        text_lbl.bind("<Button-1>", lambda e, txt=entry.text, lbl=copy_btn: self._copy_history_entry(txt, lbl))
+        card.bind("<Button-1>", lambda e, txt=entry.text, lbl=copy_btn: self._copy_history_entry(txt, lbl))
+
+    # -------------------------------------------------------------------------
     # Drag Handling
     # -------------------------------------------------------------------------
     def _bind_drag_events(self) -> None:
@@ -677,6 +1116,7 @@ class YapperDesktopHUD:
             self.status_label,
             self.text_frame,
             self.settings_drawer,
+            self.history_drawer,
         ]
         for widget in drag_targets:
             widget.bind("<ButtonPress-1>", self._on_drag_start)
@@ -692,11 +1132,13 @@ class YapperDesktopHUD:
         self.root.geometry(f"+{x}+{y}")
 
     # -------------------------------------------------------------------------
-    # Settings Drawer Toggle
+    # Settings & History Drawer Toggles
     # -------------------------------------------------------------------------
     def open_settings(self) -> None:
         if self.is_settings_open:
             return
+        if self.is_history_open:
+            self.close_history()
         self.is_settings_open = True
         self.settings_btn.config(fg=THEME["accent_red"], bg=THEME["bg_card_hover"])
         self.drawer_divider.pack(fill="x", side="top")
@@ -720,6 +1162,36 @@ class YapperDesktopHUD:
             self.close_settings()
         else:
             self.open_settings()
+
+    def open_history(self) -> None:
+        if self.is_history_open:
+            return
+        if self.is_settings_open:
+            self.close_settings()
+        self.is_history_open = True
+        self._draw_history_icon(THEME["accent_red"], THEME["bg_card_hover"])
+        self.drawer_divider.pack(fill="x", side="top")
+        self.history_drawer.pack(fill="both", expand=True, side="top")
+        cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
+        self.root.geometry(f"{PILL_WIDTH}x{EXPANDED_HEIGHT}+{cur_x}+{cur_y}")
+        self._refresh_history_view()
+
+    def close_history(self) -> None:
+        if not self.is_history_open:
+            return
+        self.is_history_open = False
+        self._reset_history_clear_confirm()
+        self._draw_history_icon(THEME["text_subtle"], THEME["bg_card"])
+        self.drawer_divider.pack_forget()
+        self.history_drawer.pack_forget()
+        cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
+        self.root.geometry(f"{PILL_WIDTH}x{PILL_HEIGHT}+{cur_x}+{cur_y}")
+
+    def toggle_history(self) -> None:
+        if self.is_history_open:
+            self.close_history()
+        else:
+            self.open_history()
 
     def _on_lang_menu_changed(self, selected_label: str) -> None:
         target_lang = "en"
@@ -887,6 +1359,8 @@ class YapperDesktopHUD:
             return
         if self.is_settings_open:
             self.close_settings()
+        if self.is_history_open:
+            self.close_history()
 
         try:
             self.recorder.start()
@@ -947,20 +1421,44 @@ class YapperDesktopHUD:
 
     def _process_pipeline(self, wav_bytes: bytes, pcm_bytes: bytes) -> None:
         try:
+            t0 = time.perf_counter()
             final_text = self.transcriber.transcribe(
                 wav_bytes=wav_bytes,
                 pcm_bytes=pcm_bytes,
                 language=self.current_language,
                 model=self.current_model,
             )
-            self._run_on_ui(lambda: self._on_transcription_finished(final_text))
+            duration_ms = int((time.perf_counter() - t0) * 1000)
+            self._run_on_ui(lambda: self._on_transcription_finished(final_text, duration_ms))
         except Exception as exc:
             logger.error("Processing pipeline error: %s", exc, exc_info=True)
             self._run_on_ui(self._reset_ui_idle)
 
-    def _on_transcription_finished(self, final_text: str) -> None:
+    def _record_history_async(self, text: str, duration_ms: int) -> None:
+        """Persist finalized utterance into local SQLite on a background thread."""
+        language = self.current_language
+        model = self.current_model
+
+        def _worker() -> None:
+            try:
+                self.history_store.add(
+                    text=text,
+                    language=language,
+                    model=model,
+                    backend="hud",
+                    duration_ms=duration_ms,
+                )
+                if self.is_history_open:
+                    self._run_on_ui(self._refresh_history_view)
+            except Exception as exc:
+                logger.warning("Failed to record history entry: %s", exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_transcription_finished(self, final_text: str, duration_ms: int = 0) -> None:
         if final_text:
             logger.info("Transcribed text: %s", final_text)
+            self._record_history_async(final_text, duration_ms)
             self.title_label.config(text="Pasting...", fg=THEME["text_primary"])
             self.injector.inject_text(final_text, root_window=self.root, on_complete=self._reset_ui_idle)
         else:
@@ -977,6 +1475,8 @@ class YapperDesktopHUD:
     def _on_escape_pressed(self, event=None) -> None:
         if self.recorder.is_recording:
             self.cancel_recording()
+        elif self.is_history_open:
+            self.close_history()
         elif self.is_settings_open:
             self.close_settings()
         else:
@@ -986,6 +1486,7 @@ class YapperDesktopHUD:
         if self.recorder.is_recording:
             self.recorder.cancel()
         self.hotkey_listener.stop()
+        self.history_store.close()
         self.root.destroy()
         sys.exit(0)
 
