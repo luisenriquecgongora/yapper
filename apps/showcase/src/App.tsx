@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { TalkOrb, LocalModelCard, useTalk } from '@yapper/react';
 import { ModelSize } from '@yapper/core';
 import { APP_VERSION, GIT_HASH, RECENT_COMMITS, CommitEntry } from './buildInfo';
+import { HistoryDrawer } from './components/HistoryDrawer';
+import { addHistoryEntry } from './lib/historyClient';
 
 function parseCommitType(msg: string): { type: string; title: string; colorClass: string } {
   const match = msg.match(/^([a-z]+)(\(.*?\))?:\s*(.*)$/i);
@@ -339,6 +341,11 @@ export function App() {
   const [settingsDrawerRendered, setSettingsDrawerRendered] = useState<boolean>(false);
   const [settingsDrawerVisible, setSettingsDrawerVisible] = useState<boolean>(false);
 
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState<boolean>(false);
+  const [historyDrawerRendered, setHistoryDrawerRendered] = useState<boolean>(false);
+  const [historyDrawerVisible, setHistoryDrawerVisible] = useState<boolean>(false);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState<number>(0);
+
   const [showMenuDrawer, setShowMenuDrawer] = useState<boolean>(false);
   const [menuDrawerRendered, setMenuDrawerRendered] = useState<boolean>(false);
   const [menuDrawerVisible, setMenuDrawerVisible] = useState<boolean>(false);
@@ -393,11 +400,14 @@ export function App() {
   const defaultHotkeyLabel = userOS === 'mac' ? 'Cmd+Shift+Space' : 'Ctrl+Shift+Space';
 
   const openSettingsDrawer = () => {
-    // If menu was open, close it
+    // If menu or history was open, close them
     setMenuDrawerVisible(false);
+    setHistoryDrawerVisible(false);
     setTimeout(() => {
       setMenuDrawerRendered(false);
       setShowMenuDrawer(false);
+      setHistoryDrawerRendered(false);
+      setShowHistoryDrawer(false);
     }, 150);
 
     setShowSettingsDrawer(true);
@@ -417,12 +427,44 @@ export function App() {
     }, 300);
   };
 
-  const openMenuDrawer = () => {
-    // If settings was open, close it
+  const openHistoryDrawer = () => {
+    // If settings or menu was open, close them
     setSettingsDrawerVisible(false);
+    setMenuDrawerVisible(false);
     setTimeout(() => {
       setSettingsDrawerRendered(false);
       setShowSettingsDrawer(false);
+      setMenuDrawerRendered(false);
+      setShowMenuDrawer(false);
+    }, 150);
+
+    setShowHistoryDrawer(true);
+    setHistoryDrawerRendered(true);
+    setHistoryRefreshKey((k) => k + 1);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setHistoryDrawerVisible(true);
+      });
+    });
+  };
+
+  const closeHistoryDrawer = () => {
+    setHistoryDrawerVisible(false);
+    setTimeout(() => {
+      setHistoryDrawerRendered(false);
+      setShowHistoryDrawer(false);
+    }, 300);
+  };
+
+  const openMenuDrawer = () => {
+    // If settings or history was open, close them
+    setSettingsDrawerVisible(false);
+    setHistoryDrawerVisible(false);
+    setTimeout(() => {
+      setSettingsDrawerRendered(false);
+      setShowSettingsDrawer(false);
+      setHistoryDrawerRendered(false);
+      setShowHistoryDrawer(false);
     }, 150);
 
     setShowMenuDrawer(true);
@@ -458,13 +500,14 @@ export function App() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showHistoryDrawer) closeHistoryDrawer();
         if (showSettingsDrawer) closeSettingsDrawer();
         if (showMenuDrawer) closeMenuDrawer();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showSettingsDrawer, showMenuDrawer]);
+  }, [showHistoryDrawer, showSettingsDrawer, showMenuDrawer]);
 
   const {
     status,
@@ -488,6 +531,12 @@ export function App() {
     onFinal: (text) => {
       if (text) {
         setLetterTranscript((prev) => (prev ? `${prev} ${text}` : text));
+        void addHistoryEntry({
+          text,
+          language,
+          model: preferredEngine === 'browser' ? 'browser-native' : modelSize,
+          backend: preferredEngine,
+        }).then(() => setHistoryRefreshKey((k) => k + 1));
       }
     },
   });
@@ -942,25 +991,49 @@ export function App() {
             {/* Living Wax Seal Voice Orb Card */}
             <div className="paper-card rounded-3xl p-6 md:p-8 flex flex-col items-center justify-center space-y-5 text-center relative overflow-hidden">
 
-              {/* Gear Settings Button (Top-Right) */}
-              <button
-                type="button"
-                onClick={openSettingsDrawer}
-                className="absolute top-4 right-4 w-8 h-8 rounded-full border border-[#D7C3AF] bg-[#FAF6EE] hover:bg-[#EFE7DC] text-[#736056] hover:text-[#C23B22] flex items-center justify-center transition-all cursor-pointer shadow-xs group z-20"
-                title="Configure Engine Architecture & Model Settings"
-                aria-label="Engine Settings"
-              >
-                <svg
-                  className="w-4 h-4 fill-current group-hover:rotate-45 transition-transform duration-300"
-                  viewBox="0 0 20 20"
+              {/* History & Gear Settings Buttons (Top-Right) */}
+              <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
+                <button
+                  type="button"
+                  onClick={openHistoryDrawer}
+                  className="w-8 h-8 rounded-full border border-[#D7C3AF] bg-[#FAF6EE] hover:bg-[#EFE7DC] text-[#736056] hover:text-[#C23B22] flex items-center justify-center transition-all cursor-pointer shadow-xs group"
+                  title="Dictation History"
+                  aria-label="Dictation History"
                 >
-                  <path
-                    fillRule="evenodd"
-                    d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </button>
+                  <svg
+                    className="w-4 h-4 transition-transform duration-300 group-hover:-rotate-12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                    <path d="M3 3v5h5" />
+                    <path d="M12 7v5l3 2" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={openSettingsDrawer}
+                  className="w-8 h-8 rounded-full border border-[#D7C3AF] bg-[#FAF6EE] hover:bg-[#EFE7DC] text-[#736056] hover:text-[#C23B22] flex items-center justify-center transition-all cursor-pointer shadow-xs group"
+                  title="Configure Engine Architecture & Model Settings"
+                  aria-label="Engine Settings"
+                >
+                  <svg
+                    className="w-4 h-4 fill-current group-hover:rotate-45 transition-transform duration-300"
+                    viewBox="0 0 20 20"
+                  >
+                    <path
+                      fillRule="evenodd"
+                      d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                </button>
+              </div>
 
               {/* Presence badge */}
               <div className="flex items-center gap-2">
@@ -2802,6 +2875,14 @@ python clients/desktop_hud.py`}</pre>
           </div>
         </div>
       )}
+
+      {/* Dictation History Drawer */}
+      <HistoryDrawer
+        rendered={historyDrawerRendered}
+        visible={historyDrawerVisible}
+        refreshKey={historyRefreshKey}
+        onClose={closeHistoryDrawer}
+      />
     </div>
   );
 }
