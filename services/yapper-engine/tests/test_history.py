@@ -194,7 +194,38 @@ def test_history_rest_api_crud_and_pagination(client: TestClient, isolated_store
     # Clear remaining items
     clear_res = client.delete("/api/history")
     assert clear_res.status_code == 200
+    assert clear_res.json()["flushed"] is True
     assert clear_res.json()["cleared"] == 2
+
+
+def test_history_secure_flush_and_older_than_days(client: TestClient, isolated_store: HistoryStore):
+    """Verify PRAGMA secure_delete, selective older_than_days flush, and POST /api/history/flush."""
+    import time
+
+    secure_del = isolated_store._conn.execute("PRAGMA secure_delete;").fetchone()[0]
+    assert int(secure_del) == 1
+
+    now_ms = int(time.time() * 1000)
+    ten_days_ago = now_ms - 10 * 86400 * 1000
+    one_hour_ago = now_ms - 3600 * 1000
+
+    isolated_store.add("Old note from ten days ago", created_at_ms=ten_days_ago)
+    isolated_store.add("Recent note from one hour ago", created_at_ms=one_hour_ago)
+    assert isolated_store.count() == 2
+
+    # Selective flush removes only entries older than 7 days
+    partial = client.post("/api/history/flush?older_than_days=7")
+    assert partial.status_code == 200
+    assert partial.json() == {"flushed": True, "cleared": 1}
+    assert isolated_store.count() == 1
+    assert isolated_store.list_page(page=1, page_size=5).items[0].text == "Recent note from one hour ago"
+
+    # Full flush removes everything and compacts SQLite + WAL cleanly
+    full = client.post("/api/history/flush")
+    assert full.status_code == 200
+    assert full.json() == {"flushed": True, "cleared": 1}
+    assert isolated_store.count() == 0
+    assert isolated_store.list_page(page=1, page_size=5).items == []
 
 
 def test_transcribe_endpoint_records_history_and_respects_opt_out(

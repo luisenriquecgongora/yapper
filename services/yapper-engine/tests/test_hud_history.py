@@ -81,6 +81,30 @@ def test_hud_and_engine_share_same_wal_database(tmp_path: Path):
         engine_store.close()
 
 
+def test_hud_history_secure_flush_and_cutoff(tmp_path: Path):
+    """Verify HUD HistoryStore enables secure_delete, supports cutoff flush, and full VACUUM flush."""
+    import time
+
+    db_file = tmp_path / "hud_flush.db"
+    store = HudHistoryStore(db_path=db_file)
+    try:
+        assert int(store._conn.execute("PRAGMA secure_delete;").fetchone()[0]) == 1
+
+        now_ms = int(time.time() * 1000)
+        store.add("Ancient utterance", created_at_ms=now_ms - 15 * 86400 * 1000)
+        store.add("Fresh utterance", created_at_ms=now_ms - 60 * 1000)
+
+        removed_old = store.flush(older_than_days=7)
+        assert removed_old == 1
+        assert store.count() == 1
+
+        removed_all = store.flush()
+        assert removed_all == 1
+        assert store.count() == 0
+    finally:
+        store.close()
+
+
 def test_format_relative_time():
     """Verify human-friendly relative timestamp formatting."""
     now = 1_750_000_000_000
