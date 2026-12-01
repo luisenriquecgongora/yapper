@@ -51,7 +51,7 @@ class TranscriptionClient:
             try:
                 res = requests.post(
                     endpoint,
-                    params={"language": language, "model": model},
+                    params={"language": language, "model": model, "save_history": "false"},
                     files={"file": ("speech.wav", wav_bytes, "audio/wav")},
                     data={"language": language, "model": model},
                     timeout=10,

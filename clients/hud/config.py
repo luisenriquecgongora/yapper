@@ -15,9 +15,13 @@ MIN_PCM_BYTES = 8000  # Minimum ~0.25s of audio to process
 ENGINE_HTTP_URL = os.environ.get("YAPPER_ENGINE_URL", "http://localhost:8000")
 FALLBACK_HTTP_URL = "http://localhost:8089"
 
-# User persistent settings path
+# User persistent settings & history paths
 SETTINGS_DIR = Path.home() / ".cache" / "yapper"
 SETTINGS_FILE = SETTINGS_DIR / "hud_settings.json"
+_HISTORY_DB_OVERRIDE = os.environ.get("YAPPER_HISTORY_DB", "").strip()
+HISTORY_DB_FILE = Path(_HISTORY_DB_OVERRIDE).expanduser() if _HISTORY_DB_OVERRIDE else SETTINGS_DIR / "history.db"
+HISTORY_PAGE_SIZE = 5
+HISTORY_MAX_ITEMS = 5000
 
 # Operating system platform detection
 IS_MAC = sys.platform == "darwin"
