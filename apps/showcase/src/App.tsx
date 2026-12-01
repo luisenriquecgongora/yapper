@@ -680,9 +680,12 @@ export function App() {
             className="flex items-center gap-3 cursor-pointer group text-left"
             title="Go to Yapper Live Demo"
           >
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#C23B22] to-[#E34A3B] flex items-center justify-center text-[#FAF5EB] font-serif italic text-base shadow-[0_2px_8px_rgba(194,59,34,0.35)] select-none group-hover:scale-105 transition-transform">
-              y
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="Yapper application icon"
+              className="w-8 h-8 select-none group-hover:scale-105 transition-transform drop-shadow-[0_2px_4px_rgba(37,28,23,0.18)]"
+              style={{ imageRendering: 'pixelated' }}
+            />
             <span className="font-serif italic font-medium text-xl tracking-tight text-[#251C17] leading-none">
               Yapper
             </span>
