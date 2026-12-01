@@ -33,6 +33,9 @@ flowchart LR
         direction TB
         engine["yapper-engine<br/>services/yapper-engine · port 8000"]
         hud["Desktop HUD<br/>clients/hud · Tkinter"]
+        history_db[("Local SQLite WAL + FTS5<br/>~/.cache/yapper/history.db")]
+        engine --> history_db
+        hud --> history_db
     end
     mic --> core
     mic --> hud
@@ -44,6 +47,7 @@ flowchart LR
     r2["Model CDN<br/>Cloudflare R2, Hugging Face fallback"] -->|Whisper models| engine
     r2 -->|Whisper models| core
     showcase["Showcase site<br/>apps/showcase · Vite"] --> react
+    showcase -.->|optional /api/history| engine
     core --> text["📝 Text"]
     engine --> text
 
@@ -54,14 +58,18 @@ flowchart LR
     class react,core,engine,hud,gateway,showcase ours
     class text output
     class cloud,r2 external
-    class mic risk
+    class mic,history_db risk
     style browser fill:#eff6ff,stroke:#2563eb
     style python fill:#eff6ff,stroke:#2563eb
 ```
 
-**Audio and transcripts are personal data** (red). Nothing stores or logs them beyond the request: the engine
-and the gateway transcribe and forget. Audio leaves the machine only when a cloud backend (OpenAI, Groq) is
-chosen. The engine accepts browser requests only from localhost pages and the origins in `CORS_ORIGINS`.
+**Audio and transcripts are personal data** (red). Raw audio is never stored on disk: the engine and gateway
+transcribe and discard audio buffers immediately. Finalized transcript text is persisted **strictly on-device**
+in a local SQLite WAL + FTS5 database (`~/.cache/yapper/history.db`, see `docs/HISTORY_ARCHITECTURE.md`) to
+power the paginated History drawer in both the Desktop HUD and the Showcase UI, with instant delete and clear
+controls (`HISTORY_ENABLED=false` disables engine persistence). Audio leaves the machine only when a cloud
+backend (OpenAI, Groq) is chosen. The engine accepts browser requests only from localhost pages and the origins
+in `CORS_ORIGINS`.
 
 ## How the browser picks an engine
 
@@ -162,8 +170,8 @@ always committed together (`publish-model` skill).
 | React library | `packages/react` | `useTalk` hook and ready-made components | Core |
 | Gateway | `packages/server` | Express proxy to OpenAI / Groq / self-hosted Whisper; stores no audio | Cloud APIs |
 | Showcase | `apps/showcase` | Marketing and demo site (`src/App.tsx`) | React library |
-| Engine | `services/yapper-engine` | FastAPI: `GET /health`, `POST /api/transcribe`, WebSocket `/ws/audio` | Backends, model CDN |
-| Desktop HUD | `clients/hud`, `clients/desktop_hud.py` | Records audio, transcribes through the engine or in-process | Engine |
+| Engine | `services/yapper-engine` | FastAPI: `GET /health`, `POST /api/transcribe`, `/api/history`, WebSocket `/ws/audio` | Backends, model CDN, local SQLite |
+| Desktop HUD | `clients/hud`, `clients/desktop_hud.py` | Records audio, transcribes through the engine or in-process, browses local SQLite history | Engine, local SQLite |
 | Scripts | `scripts/` | Release builds, R2 publish and model upload, `doctor.py`, `verify.py` | R2 |
 
 ## Where to change what
