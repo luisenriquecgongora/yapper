@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .api.health import router as health_router
+from .api.history import router as history_router, set_history_store
 from .api.origins import LOCAL_ORIGIN_REGEX
 from .api.transcribe import router as transcribe_router
 from .api.websocket import router as ws_router
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI):
     """Application lifespan managing startup pre-warm and shutdown cleanup."""
     logger.info("Initializing Yapper Engine service (backend: %s, port: %d)...", settings.effective_backend, settings.PORT)
     yield
+    set_history_store(None)
     logger.info("Shutting down Yapper Engine service cleanly...")
 
 
@@ -46,6 +48,7 @@ app.add_middleware(
 
 # Mount routes
 app.include_router(health_router)
+app.include_router(history_router)
 app.include_router(transcribe_router)
 app.include_router(ws_router)
 

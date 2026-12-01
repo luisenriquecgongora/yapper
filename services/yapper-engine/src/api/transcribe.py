@@ -1,12 +1,15 @@
 """HTTP audio transcription endpoint supporting both raw binary streams and multipart uploads."""
 
+import asyncio
 import io
 import logging
 import wave
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from ..config import settings
 from ..engine.pipeline import TranscriptionPipeline
+from .history import get_history_store
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,7 @@ async def transcribe_audio_endpoint(
     mode: str = Query(default="flow"),
     denoise: bool = Query(default=True),
     model: Optional[str] = Query(default=None),
+    save_history: bool = Query(default=True),
 ) -> Dict[str, Any]:
     """Transcribe an audio payload (WAV or 16-bit PCM) into clean text with conversational post-processing.
 
@@ -74,6 +78,21 @@ async def transcribe_audio_endpoint(
     except Exception as exc:
         logger.error("Transcription execution error: %s", exc)
         raise HTTPException(status_code=500, detail=f"Transcription failed: {str(exc)}")
+
+    if settings.HISTORY_ENABLED and save_history and result.text and result.text.strip():
+        try:
+            store = get_history_store()
+            await asyncio.to_thread(
+                store.add,
+                text=result.text,
+                raw_text=result.raw,
+                language=language,
+                model=model or settings.LOCAL_WHISPER_MODEL,
+                backend=result.backend,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as hist_exc:
+            logger.warning("Could not persist transcription to history: %s", hist_exc)
 
     return {
         "text": result.text,
