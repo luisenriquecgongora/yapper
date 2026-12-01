@@ -88,6 +88,12 @@ async def create_history_entry(payload: CreateHistoryRequest) -> Dict[str, Any]:
     return {"item": item.to_dict()}
 
 
+class FlushHistoryRequest(BaseModel):
+    """Optional parameters for selective history flush."""
+
+    older_than_days: Optional[int] = Field(default=None, ge=0, le=3650)
+
+
 @router.delete("/{item_id}")
 async def delete_history_entry(item_id: int) -> Dict[str, Any]:
     """Delete a single dictation history entry by ID."""
@@ -99,8 +105,32 @@ async def delete_history_entry(item_id: int) -> Dict[str, Any]:
 
 
 @router.delete("")
-async def clear_history() -> Dict[str, Any]:
-    """Delete all stored dictation history entries."""
+async def clear_history(
+    older_than_days: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=3650,
+        description="Optional retention cutoff; omit to flush all history and compact SQLite",
+    ),
+) -> Dict[str, Any]:
+    """Flush all (or aged) dictation history entries and reclaim disk pages."""
     store = get_history_store()
-    cleared = await asyncio.to_thread(store.clear)
-    return {"cleared": cleared}
+    cleared = await asyncio.to_thread(store.flush, older_than_days=older_than_days)
+    return {"flushed": True, "cleared": cleared}
+
+
+@router.post("/flush")
+async def flush_history(
+    older_than_days: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=3650,
+        description="Optional retention cutoff; omit to flush all history and compact SQLite",
+    ),
+    payload: Optional[FlushHistoryRequest] = None,
+) -> Dict[str, Any]:
+    """Explicit POST endpoint to flush dictation history and compact SQLite."""
+    cutoff = older_than_days if older_than_days is not None else (payload.older_than_days if payload else None)
+    store = get_history_store()
+    cleared = await asyncio.to_thread(store.flush, older_than_days=cutoff)
+    return {"flushed": True, "cleared": cleared}
