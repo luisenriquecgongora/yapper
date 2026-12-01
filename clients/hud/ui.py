@@ -1,5 +1,6 @@
 """Tkinter Floating HUD UI component: Always-on-top pill widget and settings drawer."""
 
+import ctypes
 import json
 import logging
 import os
@@ -17,11 +18,14 @@ from .config import (
     DEFAULT_HOTKEY_LABEL,
     EXPANDED_HEIGHT,
     HISTORY_PAGE_SIZE,
+    IS_WINDOWS,
     PILL_HEIGHT,
     PILL_WIDTH,
     SETTINGS_DIR,
     SETTINGS_FILE,
     THEME,
+    WINDOWS_APP_USER_MODEL_ID,
+    get_asset_path,
 )
 from .hardware import get_system_specs
 from .history import HistoryEntry, HistoryStore, format_relative_time
@@ -60,8 +64,16 @@ class YapperDesktopHUD:
     """Floating Desktop Voice Widget with expandable Settings Drawer & Model Picker."""
 
     def __init__(self) -> None:
+        if IS_WINDOWS:
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(WINDOWS_APP_USER_MODEL_ID)
+            except Exception:
+                pass
+
         self.root = tk.Tk()
         self.root.title("Yapper Voice HUD")
+        self._app_icon_photo: Optional[tk.PhotoImage] = None
+        self._apply_window_icon()
 
         # Window styling: Borderless, always-on-top floating pill
         self.root.overrideredirect(True)
@@ -125,6 +137,27 @@ class YapperDesktopHUD:
 
         # Asynchronous model verification & pre-warming
         threading.Thread(target=self._prewarm_model_pipeline, daemon=True).start()
+
+    # -------------------------------------------------------------------------
+    # Application Icon Setup
+    # -------------------------------------------------------------------------
+    def _apply_window_icon(self) -> None:
+        """Apply Yapper's pixel mouth application icon to the Tk window and dialogs."""
+        if IS_WINDOWS:
+            ico_path = get_asset_path("yapper.ico")
+            if ico_path.is_file():
+                try:
+                    self.root.iconbitmap(default=str(ico_path))
+                except Exception as e:
+                    logger.debug("Could not apply Windows .ico bitmap: %s", e)
+
+        png_path = get_asset_path("yapper.png")
+        if png_path.is_file():
+            try:
+                self._app_icon_photo = tk.PhotoImage(file=str(png_path))
+                self.root.iconphoto(True, self._app_icon_photo)
+            except Exception as e:
+                logger.debug("Could not apply .png window icon: %s", e)
 
     # -------------------------------------------------------------------------
     # Thread-Safe UI Queue Dispatcher

@@ -99,10 +99,21 @@ HOW TO RUN ON MACOS:
         # 2. README instructions
         zipf.writestr("README.txt", readme_content)
 
-        # 3. Client scripts
+        # 3. Client scripts, hud package, and application icon assets
         clients_dir = ROOT_DIR / "clients"
         for py_file in clients_dir.glob("*.py"):
             zipf.write(py_file, arcname=f"clients/{py_file.name}")
+
+        hud_dir = clients_dir / "hud"
+        if hud_dir.is_dir():
+            for py_file in hud_dir.glob("*.py"):
+                zipf.write(py_file, arcname=f"clients/hud/{py_file.name}")
+
+        assets_dir = clients_dir / "assets"
+        if assets_dir.is_dir():
+            for asset_file in assets_dir.iterdir():
+                if asset_file.is_file():
+                    zipf.write(asset_file, arcname=f"clients/assets/{asset_file.name}")
 
         # 4. Engine service files (excluding virtual environments and caches)
         engine_dir = ROOT_DIR / "services" / "yapper-engine"

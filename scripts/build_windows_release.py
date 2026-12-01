@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import subprocess
 import sys
 import zipfile
@@ -23,6 +24,8 @@ logger = logging.getLogger("release.builder")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CLIENT_FILE = ROOT_DIR / "clients" / "desktop_hud.py"
+ASSETS_DIR = ROOT_DIR / "clients" / "assets"
+ICON_FILE = ASSETS_DIR / "yapper.ico"
 DIST_DIR = ROOT_DIR / "dist"
 BUILD_DIR = ROOT_DIR / "build"
 
@@ -43,6 +46,11 @@ def build_release(version: str = "1.0.0") -> Path:
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 
+    if not ICON_FILE.is_file():
+        raise FileNotFoundError(
+            f"Application icon not found at {ICON_FILE}. Run scripts/generate_app_icon.py first."
+        )
+
     # 1. PyInstaller command
     pyinstaller_cmd = [
         sys.executable,
@@ -52,6 +60,10 @@ def build_release(version: str = "1.0.0") -> Path:
         "--onefile",
         "--name",
         "Yapper",
+        "--icon",
+        str(ICON_FILE),
+        "--add-data",
+        f"{ASSETS_DIR}{os.pathsep}assets",
         "--clean",
         "--collect-all",
         "sounddevice",

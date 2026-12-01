@@ -27,6 +27,19 @@ HISTORY_MAX_ITEMS = 5000
 IS_MAC = sys.platform == "darwin"
 IS_WINDOWS = sys.platform == "win32"
 
+# Application identity & icon asset resolution (supports source and PyInstaller _MEIPASS)
+WINDOWS_APP_USER_MODEL_ID = "oracliom.yapper.desktop-hud"
+
+
+def get_asset_path(filename: str) -> Path:
+    """Resolve a bundled desktop HUD asset path in both dev and PyInstaller modes."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = Path(meipass) / "assets" / filename
+        if candidate.exists():
+            return candidate
+    return Path(__file__).resolve().parent.parent / "assets" / filename
+
 # Global hotkey defaults:
 # macOS: Cmd+Shift+Space (avoids Spotlight on Cmd+Space)
 # Windows/Linux: Ctrl+Shift+Space (avoids window menu on Alt+Space)
