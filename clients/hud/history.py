@@ -123,6 +123,7 @@ class HistoryStore:
         conn.execute("PRAGMA synchronous = NORMAL;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA secure_delete = ON;")
 
         if os.name != "nt" and self.db_path.exists():
             try:
@@ -431,11 +432,36 @@ class HistoryStore:
             self._conn.commit()
             return cur.rowcount > 0
 
-    def clear(self) -> int:
+    def flush(self, older_than_days: Optional[int] = None) -> int:
+        """Securely flush history rows and reclaim SQLite + WAL disk pages."""
         with self._lock:
+            if older_than_days is not None:
+                cutoff_ms = int((time.time() - max(0, int(older_than_days)) * 86400) * 1000)
+                cur = self._conn.execute(
+                    "DELETE FROM transcript_history WHERE created_at_ms < ?",
+                    (cutoff_ms,),
+                )
+                deleted = int(cur.rowcount)
+                self._conn.commit()
+                try:
+                    self._conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                except sqlite3.OperationalError:
+                    pass
+                return deleted
+
             cur = self._conn.execute("DELETE FROM transcript_history")
+            deleted = int(cur.rowcount)
             self._conn.commit()
-            return int(cur.rowcount)
+            try:
+                self._conn.execute("VACUUM;")
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.OperationalError as exc:
+                logger.warning("SQLite vacuum/checkpoint skipped after HUD flush: %s", exc)
+            return deleted
+
+    def clear(self) -> int:
+        """Delete all stored entries and compact the local SQLite database."""
+        return self.flush(older_than_days=None)
 
     def count(self) -> int:
         with self._lock:
@@ -448,3 +474,27 @@ class HistoryStore:
                 self._conn.close()
             except Exception:
                 pass
+
+
+def _cli() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Manage Yapper local SQLite dictation history")
+    parser.add_argument("--flush", action="store_true", help="Flush stored dictation history and compact SQLite")
+    parser.add_argument("--older-than-days", type=int, default=None, help="Only flush entries older than N days")
+    parser.add_argument("--db", type=str, default=None, help="Optional custom SQLite DB path")
+    args = parser.parse_args()
+
+    store = HistoryStore(db_path=args.db)
+    try:
+        if args.flush:
+            removed = store.flush(older_than_days=args.older_than_days)
+            print(f"Flushed {removed} dictation history item(s) from {store.db_path}")
+        else:
+            print(f"{store.count()} dictation history item(s) stored in {store.db_path}")
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    _cli()

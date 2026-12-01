@@ -82,11 +82,14 @@ class YapperDesktopHUD:
         self.is_history_open = False
         self.history_page = 1
         self.history_query = ""
+        self._history_total = 0
         self._history_has_prev = False
         self._history_has_next = False
         self._history_search_after_id: Optional[str] = None
         self._history_clear_confirm = False
         self._history_clear_reset_id: Optional[str] = None
+        self._settings_flush_confirm = False
+        self._settings_flush_reset_id: Optional[str] = None
         self.is_model_ready = False
         self._pulse_state = False
         self.downloading_models: Dict[str, str] = {}
@@ -522,13 +525,13 @@ class YapperDesktopHUD:
         )
         self.lang_menu.pack(side="right", fill="x", expand=True)
 
-        # 5. Footer Row with Privacy note & Done button
+        # 5. Footer Row with Privacy note, Flush History & Done button
         footer_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
         footer_frame.pack(fill="x")
 
         tk.Label(
             footer_frame,
-            text="🔒 100% On-Device · Zero Cloud",
+            text="🔒 100% On-Device",
             font=("Segoe UI", 7, "italic"),
             fg=THEME["text_subtle"],
             bg=THEME["bg_card"],
@@ -547,6 +550,21 @@ class YapperDesktopHUD:
         done_btn.pack(side="right")
         done_btn.bind("<Button-1>", lambda e: self.close_settings())
         bind_hover(done_btn, THEME["text_primary"], THEME["accent_red"])
+
+        self.settings_flush_btn = tk.Label(
+            footer_frame,
+            text="Flush History",
+            font=("Segoe UI", 7, "bold"),
+            fg=THEME["text_muted"],
+            bg=THEME["bg_card"],
+            relief="solid",
+            bd=1,
+            cursor="hand2",
+            padx=6,
+            pady=2,
+        )
+        self.settings_flush_btn.pack(side="right", padx=(0, 6))
+        self.settings_flush_btn.bind("<Button-1>", lambda e: self._on_settings_flush_clicked())
 
     def _build_model_cards(self, mousewheel_handler: Callable) -> None:
         """Construct individual card elements for each available Whisper model."""
@@ -854,13 +872,14 @@ class YapperDesktopHUD:
         footer_frame = tk.Frame(self.history_drawer, bg=THEME["bg_card"])
         footer_frame.pack(fill="x")
 
-        tk.Label(
+        self.history_footer_label = tk.Label(
             footer_frame,
             text="🔒 Local SQLite · On-Device",
             font=("Segoe UI", 7, "italic"),
             fg=THEME["text_subtle"],
             bg=THEME["bg_card"],
-        ).pack(side="left")
+        )
+        self.history_footer_label.pack(side="left")
 
         done_btn = tk.Label(
             footer_frame,
@@ -878,10 +897,12 @@ class YapperDesktopHUD:
 
         self.history_clear_btn = tk.Label(
             footer_frame,
-            text="Clear",
-            font=("Segoe UI", 8),
+            text="Flush All",
+            font=("Segoe UI", 7, "bold"),
             fg=THEME["text_muted"],
             bg=THEME["bg_card"],
+            relief="solid",
+            bd=1,
             cursor="hand2",
             padx=6,
             pady=2,
@@ -943,17 +964,43 @@ class YapperDesktopHUD:
             logger.warning("Failed to delete history entry %s: %s", entry_id, exc)
         self._refresh_history_view()
 
+    def _sync_history_flush_button(self) -> None:
+        if not self.history_clear_btn.winfo_exists():
+            return
+        if self._history_clear_confirm:
+            return
+        if self._history_total > 0:
+            self.history_clear_btn.config(
+                text="Flush All",
+                fg=THEME["text_muted"],
+                bg=THEME["bg_card"],
+                cursor="hand2",
+            )
+        else:
+            self.history_clear_btn.config(
+                text="Flush All",
+                fg=THEME["border_subtle"],
+                bg=THEME["bg_card"],
+                cursor="arrow",
+            )
+
     def _reset_history_clear_confirm(self) -> None:
         self._history_clear_confirm = False
         self._history_clear_reset_id = None
-        if self.history_clear_btn.winfo_exists():
-            self.history_clear_btn.config(text="Clear", fg=THEME["text_muted"], bg=THEME["bg_card"])
+        self._sync_history_flush_button()
 
     def _on_history_clear_clicked(self) -> None:
+        if self._history_total <= 0 and not self._history_clear_confirm:
+            return
         if not self._history_clear_confirm:
             self._history_clear_confirm = True
-            self.history_clear_btn.config(text="Confirm?", fg=THEME["accent_red"], bg=THEME["btn_cancel_hover_bg"])
-            self._history_clear_reset_id = self.root.after(3000, self._reset_history_clear_confirm)
+            self.history_clear_btn.config(
+                text="Confirm Flush?",
+                fg=THEME["accent_red"],
+                bg=THEME["btn_cancel_hover_bg"],
+                cursor="hand2",
+            )
+            self._history_clear_reset_id = self.root.after(3500, self._reset_history_clear_confirm)
             return
 
         if self._history_clear_reset_id is not None:
@@ -961,13 +1008,99 @@ class YapperDesktopHUD:
                 self.root.after_cancel(self._history_clear_reset_id)
             except Exception:
                 pass
-        self._reset_history_clear_confirm()
+        self._history_clear_confirm = False
+        self._history_clear_reset_id = None
+        removed = 0
         try:
-            self.history_store.clear()
+            removed = self.history_store.flush()
         except Exception as exc:
-            logger.warning("Failed to clear history: %s", exc)
+            logger.warning("Failed to flush history: %s", exc)
         self.history_page = 1
         self._refresh_history_view()
+        self._sync_settings_flush_button()
+        if self.history_footer_label.winfo_exists():
+            self.history_footer_label.config(
+                text=f"Flushed {removed} item{'s' if removed != 1 else ''} ✓",
+                fg=THEME["accent_green"],
+            )
+            self.root.after(
+                2200,
+                lambda: self.history_footer_label.winfo_exists()
+                and self.history_footer_label.config(
+                    text="🔒 Local SQLite · On-Device",
+                    fg=THEME["text_subtle"],
+                ),
+            )
+
+    def _sync_settings_flush_button(self) -> None:
+        if not hasattr(self, "settings_flush_btn") or not self.settings_flush_btn.winfo_exists():
+            return
+        if self._settings_flush_confirm:
+            return
+        try:
+            total = self.history_store.count()
+        except Exception:
+            total = 0
+        self._history_total = total
+        if total > 0:
+            self.settings_flush_btn.config(
+                text=f"Flush History ({total})",
+                fg=THEME["text_muted"],
+                bg=THEME["bg_card"],
+                cursor="hand2",
+            )
+        else:
+            self.settings_flush_btn.config(
+                text="History Empty",
+                fg=THEME["border_subtle"],
+                bg=THEME["bg_card"],
+                cursor="arrow",
+            )
+
+    def _reset_settings_flush_confirm(self) -> None:
+        self._settings_flush_confirm = False
+        self._settings_flush_reset_id = None
+        self._sync_settings_flush_button()
+
+    def _on_settings_flush_clicked(self) -> None:
+        try:
+            total = self.history_store.count()
+        except Exception:
+            total = 0
+        if total <= 0 and not self._settings_flush_confirm:
+            return
+        if not self._settings_flush_confirm:
+            self._settings_flush_confirm = True
+            self.settings_flush_btn.config(
+                text="Confirm Flush?",
+                fg=THEME["accent_red"],
+                bg=THEME["btn_cancel_hover_bg"],
+                cursor="hand2",
+            )
+            self._settings_flush_reset_id = self.root.after(3500, self._reset_settings_flush_confirm)
+            return
+
+        if self._settings_flush_reset_id is not None:
+            try:
+                self.root.after_cancel(self._settings_flush_reset_id)
+            except Exception:
+                pass
+        self._settings_flush_confirm = False
+        self._settings_flush_reset_id = None
+        removed = 0
+        try:
+            removed = self.history_store.flush()
+        except Exception as exc:
+            logger.warning("Failed to flush history from settings: %s", exc)
+        self._history_total = 0
+        self.history_page = 1
+        self.settings_flush_btn.config(
+            text=f"Flushed {removed} ✓",
+            fg=THEME["accent_green"],
+            bg=THEME["bg_card"],
+            cursor="arrow",
+        )
+        self.root.after(1800, self._sync_settings_flush_button)
 
     def _refresh_history_view(self) -> None:
         """Query the current SQLite page and render history cards and pagination state."""
@@ -993,9 +1126,11 @@ class YapperDesktopHUD:
             return
 
         self.history_page = page_result.page
+        self._history_total = page_result.total
         self._history_has_prev = page_result.has_prev
         self._history_has_next = page_result.has_next
         self.history_count_label.config(text=str(page_result.total))
+        self._sync_history_flush_button()
 
         if not page_result.items:
             empty_msg = (
@@ -1146,11 +1281,13 @@ class YapperDesktopHUD:
         cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
         self.root.geometry(f"{PILL_WIDTH}x{EXPANDED_HEIGHT}+{cur_x}+{cur_y}")
         self._refresh_all_model_cards()
+        self._sync_settings_flush_button()
 
     def close_settings(self) -> None:
         if not self.is_settings_open:
             return
         self.is_settings_open = False
+        self._reset_settings_flush_confirm()
         self.settings_btn.config(fg=THEME["text_subtle"], bg=THEME["bg_card"])
         self.drawer_divider.pack_forget()
         self.settings_drawer.pack_forget()
