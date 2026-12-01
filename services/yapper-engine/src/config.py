@@ -117,6 +117,22 @@ class Settings(BaseSettings):
         description="Browser origins allowed besides localhost pages, e.g. https://app.example.com; '*' allows any site",
     )
 
+    # Local SQLite Dictation History
+    HISTORY_ENABLED: bool = Field(
+        default=True,
+        description="Persist finalized transcripts to the on-device SQLite history database",
+    )
+    HISTORY_DB_PATH: str = Field(
+        default="",
+        description="Optional path to SQLite history database (defaults to ~/.cache/yapper/history.db)",
+    )
+    HISTORY_MAX_ITEMS: int = Field(
+        default=5000,
+        ge=0,
+        le=100000,
+        description="Maximum number of dictation history entries to retain (0 disables pruning)",
+    )
+
     @property
     def effective_backend(self) -> str:
         """Resolve the active backend taking environment variables and available credentials into account."""
