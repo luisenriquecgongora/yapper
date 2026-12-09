@@ -112,3 +112,88 @@ def test_format_relative_time():
     assert format_relative_time(now - 5 * 60_000, now_ms=now) == "5m ago"
     assert format_relative_time(now - 3 * 3_600_000, now_ms=now) == "3h ago"
     assert format_relative_time(now - 30 * 3_600_000, now_ms=now) == "Yesterday"
+
+
+def test_hud_ui_and_release_builder_wire_history_and_icon():
+    """Verify dictation history and pixel mouth icon remain wired together across HUD, Showcase, and builds."""
+    ui_source = (REPO_ROOT / "clients" / "hud" / "ui.py").read_text(encoding="utf-8")
+    assert "HISTORY_SEARCH_PLACEHOLDER" in ui_source
+    assert "self.history_canvas" in ui_source
+    assert "self.root.focus_force()" in ui_source
+    assert "_toggle_history_entry_expand" in ui_source
+    assert "_apply_window_icon" in ui_source
+
+    win_builder = (REPO_ROOT / "scripts" / "build_windows_release.py").read_text(encoding="utf-8")
+    assert '"sqlite3"' in win_builder
+    assert '"--icon"' in win_builder
+    assert '"--add-data"' in win_builder
+
+    showcase_app = (REPO_ROOT / "apps" / "showcase" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert "HistoryDrawer" in showcase_app
+    assert "/favicon.svg" in showcase_app
+
+
+def test_hud_history_drawer_search_preview_and_scroll(tmp_path: Path, monkeypatch):
+    """Verify HUD history drawer search placeholder, FTS5 filtering, and full-text preview toggle."""
+    import tkinter as tk
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+    except tk.TclError:
+        pytest.skip("Tkinter display unavailable in headless environment")
+
+    db_file = tmp_path / "hud_ui_history.db"
+    import clients.hud.ui as hud_ui
+
+    monkeypatch.setattr(hud_ui, "HotkeyListener", lambda **kwargs: MagicMock())
+    monkeypatch.setattr(hud_ui.YapperDesktopHUD, "_prewarm_model_pipeline", lambda self: None)
+    monkeypatch.setattr(hud_ui, "HistoryStore", lambda: HudHistoryStore(db_path=db_file))
+
+    hud = hud_ui.YapperDesktopHUD()
+    try:
+        hud.root.withdraw()
+        long_text = (
+            "This is a deliberately long dictated sentence about rendering the full message "
+            "preview inside the Yapper desktop history drawer so users can search and read everything."
+        )
+        long_entry = hud.history_store.add(long_text, language="en", model="tiny.en", created_at_ms=2000)
+        hud.history_store.add("Short calibration note", language="en", model="tiny.en", created_at_ms=1000)
+
+        hud.open_history()
+        hud.root.update_idletasks()
+
+        # Placeholder is shown initially without filtering results
+        assert hud._history_search_placeholder_active is True
+        assert hud.history_search_var.get() == hud_ui.HISTORY_SEARCH_PLACEHOLDER
+        assert hud._get_history_search_query() == ""
+        assert hud._history_total == 2
+        assert hud.history_canvas.winfo_exists()
+
+        # Long message renders truncated initially and expands inline on toggle
+        first_card = hud.history_list_frame.winfo_children()[0]
+        first_label = first_card.winfo_children()[0]
+        assert first_label.cget("text").endswith("...")
+
+        hud._toggle_history_entry_expand(long_entry.id)
+        expanded_card = hud.history_list_frame.winfo_children()[0]
+        expanded_label = expanded_card.winfo_children()[0]
+        assert expanded_label.cget("text") == long_text
+
+        # Search click clears placeholder and filters via FTS5
+        hud._on_history_search_click()
+        assert hud._history_search_placeholder_active is False
+        hud.history_search_var.set("calibration")
+        hud._apply_history_search()
+        assert hud._history_total == 1
+        assert hud.history_list_frame.winfo_children()[0].winfo_children()[0].cget("text") == "Short calibration note"
+
+        hud._clear_history_search()
+        assert hud._history_total == 2
+    finally:
+        hud.history_store.close()
+        hud.root.destroy()
