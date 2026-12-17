@@ -6,7 +6,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.config import settings
-from src.engine.formatter import FlowFormatter, _accept_llm_output, _apply_self_correction
+from src.engine import formatter as formatter_module
+from src.engine.formatter import (
+    FlowFormatter,
+    _accept_llm_output,
+    _apply_self_correction,
+    choose_shared_model,
+)
 
 
 @pytest.mark.parametrize(
@@ -114,3 +120,59 @@ async def test_local_llm_unreachable_falls_back_to_rules():
 )
 def test_guard(raw, cleaned, accepted):
     assert _accept_llm_output(raw, cleaned) is accepted
+
+
+# --- Sharing a model another app already loaded ------------------------------------------------
+
+CODER_3B = {"name": "qwen2.5-coder:3b", "size": 1_929_912_626, "details": {"family": "qwen2"}}
+CODER_7B = {"name": "qwen2.5-coder:7b", "size": 4_683_087_561, "details": {"family": "qwen2"}}
+LLAMA_3B = {"name": "llama3.2:3b", "size": 2_019_393_189, "details": {"family": "llama"}}
+EMBED = {"name": "nomic-embed-text:latest", "size": 274_302_450, "details": {"family": "nomic-bert"}}
+
+
+@pytest.mark.parametrize(
+    "configured, loaded, installed, expected",
+    [
+        # Another app (e.g. Emiliano) has a model in memory: reuse it, no second model.
+        ("qwen2.5:1.5b", [CODER_3B], [], "qwen2.5-coder:3b"),
+        # The configured model is among the loaded ones: keep it.
+        ("llama3.2:3b", [CODER_3B, LLAMA_3B], [], "llama3.2:3b"),
+        # Several loaded: the smallest chat model; embedding models never.
+        ("qwen2.5:1.5b", [CODER_7B, EMBED, CODER_3B], [], "qwen2.5-coder:3b"),
+        # Nothing loaded: the configured model if downloaded, else the smallest downloaded.
+        ("llama3.2:3b", [], [CODER_7B, LLAMA_3B, CODER_3B], "llama3.2:3b"),
+        ("qwen2.5:1.5b", [], [CODER_7B, LLAMA_3B, CODER_3B], "qwen2.5-coder:3b"),
+        # Not Ollama, or the model drive is unplugged: the configured name.
+        ("qwen2.5:1.5b", [], [], "qwen2.5:1.5b"),
+    ],
+)
+def test_choose_shared_model(configured, loaded, installed, expected):
+    assert choose_shared_model(configured, loaded, installed) == expected
+
+
+@pytest.mark.asyncio
+async def test_local_llm_request_uses_model_already_in_memory(monkeypatch):
+    paths = []
+
+    async def fake_models(native_base_url, path, timeout):
+        paths.append((native_base_url, path))
+        return [CODER_3B] if path == "/api/ps" else [LLAMA_3B]
+
+    monkeypatch.setattr(formatter_module, "_ollama_models", fake_models)
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_URL", "http://localhost:11434/v1")
+    formatter, create = _formatter_with_reply("Hello world.")
+    await formatter.format_transcript("hello world")
+    assert create.call_args.kwargs["model"] == "qwen2.5-coder:3b"
+    assert paths == [("http://localhost:11434", "/api/ps")]
+
+
+@pytest.mark.asyncio
+async def test_sharing_can_be_switched_off(monkeypatch):
+    async def fail(*_args, **_kwargs):
+        raise AssertionError("Ollama should not be asked when sharing is off")
+
+    monkeypatch.setattr(formatter_module, "_ollama_models", fail)
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_SHARE_LOADED", False)
+    formatter, create = _formatter_with_reply("Hello world.")
+    await formatter.format_transcript("hello world")
+    assert create.call_args.kwargs["model"] == "stub-model"
