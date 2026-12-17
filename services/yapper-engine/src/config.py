@@ -93,6 +93,13 @@ class Settings(BaseSettings):
         default="qwen2.5:1.5b",
         description="Model name on the local LLM server used by 'local_llm'",
     )
+    POSTPROCESS_LLM_SHARE_LOADED: bool = Field(
+        default=True,
+        description=(
+            "In 'local_llm' mode, use a model another app already loaded in Ollama instead of loading a "
+            "second one (no extra RAM); also use any downloaded model if POSTPROCESS_LLM_MODEL is missing"
+        ),
+    )
     POSTPROCESS_LLM_TIMEOUT: float = Field(
         default=10.0,
         gt=0.0,

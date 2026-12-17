@@ -11,7 +11,9 @@ roughly 1 GB of extra RAM in the LLM server while the model is loaded.
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+import httpx
 
 from ..config import settings
 
@@ -86,6 +88,47 @@ def _accept_llm_output(raw_text: str, cleaned: str) -> bool:
     return reused / len(cleaned_words) >= GUARD_MIN_WORD_OVERLAP
 
 
+def _is_chat_model(entry: Dict[str, Any]) -> bool:
+    """True for a model that can chat; embedding models are listed by Ollama too."""
+    name = str(entry.get("name") or entry.get("model") or "").lower()
+    family = str((entry.get("details") or {}).get("family") or "").lower()
+    return bool(name) and "embed" not in name and "bert" not in family
+
+
+def _model_name(entry: Dict[str, Any]) -> str:
+    return str(entry.get("name") or entry.get("model"))
+
+
+def choose_shared_model(
+    configured: str, loaded: List[Dict[str, Any]], installed: List[Dict[str, Any]]
+) -> str:
+    """Pick the local LLM so that Yapper shares memory with other apps instead of loading a second model.
+
+    Order: the configured model if already in memory; else the smallest model already in memory
+    (another app's, e.g. Emiliano's); else the configured model if downloaded; else the smallest
+    downloaded model; else the configured name (the request then fails over to the rules).
+    """
+    for pool in (loaded, installed):
+        chat_models = sorted((m for m in pool if _is_chat_model(m)), key=lambda m: m.get("size") or 0)
+        names = [_model_name(m) for m in chat_models]
+        if configured in names:
+            return configured
+        if chat_models:
+            return names[0]
+    return configured
+
+
+async def _ollama_models(native_base_url: str, path: str, timeout: float) -> List[Dict[str, Any]]:
+    """List models from Ollama's native API (``/api/ps`` in memory, ``/api/tags`` on disk); [] if unavailable."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            response = await http.get(f"{native_base_url}{path}")
+            response.raise_for_status()
+            return list(response.json().get("models") or [])
+    except (httpx.HTTPError, ValueError):
+        return []
+
+
 class FlowFormatter:
     """Post-processor that transforms raw transcribed utterances into crisp, coherent text."""
 
@@ -154,6 +197,21 @@ class FlowFormatter:
                 self._resolved_model = model
         return self._client
 
+    async def _active_model(self) -> str:
+        """Model for this request; in ``local_llm`` mode, prefer one another app already loaded."""
+        configured = self._resolved_model or "gpt-4o-mini"
+        if self._mode != "local_llm" or self._explicit_key is not None or not settings.POSTPROCESS_LLM_SHARE_LOADED:
+            return configured
+        native = settings.POSTPROCESS_LLM_URL.rstrip("/")
+        if native.endswith("/v1"):
+            native = native[: -len("/v1")]
+        loaded = await _ollama_models(native, "/api/ps", timeout=1.0)
+        installed = [] if loaded else await _ollama_models(native, "/api/tags", timeout=1.0)
+        chosen = choose_shared_model(configured, loaded, installed)
+        if chosen != configured:
+            logger.info("Post-processing with %s, which is already available, instead of %s", chosen, configured)
+        return chosen
+
     def _regex_fallback_cleanup(self, raw_text: str) -> str:
         """Lightweight deterministic cleanup when no LLM API is available."""
         if not raw_text:
@@ -192,7 +250,7 @@ class FlowFormatter:
 
         try:
             chat_completion = await client.chat.completions.create(
-                model=self._resolved_model or "gpt-4o-mini",
+                model=await self._active_model(),
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT_FLOW},
                     {"role": "user", "content": f"<transcript>{clean_input}</transcript>"},
@@ -227,7 +285,7 @@ class FlowFormatter:
 
         try:
             chat_completion = await client.chat.completions.create(
-                model=self._resolved_model or "gpt-4o-mini",
+                model=await self._active_model(),
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT_ACTION},
                     {"role": "user", "content": prompt},
