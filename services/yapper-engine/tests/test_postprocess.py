@@ -7,7 +7,7 @@ import pytest
 
 from src.config import settings
 from src.engine import local_llm
-from src.engine.formatter import FlowFormatter, _accept_llm_output, _apply_self_correction
+from src.engine.formatter import FlowFormatter, _accept_llm_output, _apply_self_correction, _finish_sentence
 from src.engine.local_llm import LocalLLMTarget, choose_shared_model, license_allows_commercial
 
 
@@ -22,6 +22,26 @@ from src.engine.local_llm import LocalLLMTarget, choose_shared_model, license_al
 )
 def test_self_correction_keeps_uncorrected_words(raw, expected):
     assert _apply_self_correction(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("what time is the meeting tomorrow", "What time is the meeting tomorrow?"),
+        ("can you send me the report", "Can you send me the report?"),
+        ("we are shipping at 8 PM", "We are shipping at 8 PM."),
+        ("Done!", "Done!"),
+        ("", ""),
+    ],
+)
+def test_finish_sentence(text, expected):
+    assert _finish_sentence(text) == expected
+
+
+@pytest.mark.asyncio
+async def test_unfinished_llm_sentence_is_finished():
+    formatter, _ = _formatter_with_reply("we are shipping at 8 PM")
+    assert await formatter.format_transcript("we gonna ship at eight pm") == "We are shipping at 8 PM."
 
 
 @pytest.mark.asyncio
@@ -116,7 +136,7 @@ async def test_local_llm_cleanup_is_used_and_transcript_is_fenced():
 @pytest.mark.asyncio
 async def test_local_llm_answer_is_rejected_for_rules():
     formatter, _ = _formatter_with_reply("I don't have access to the current time, sorry.")
-    assert await formatter.format_transcript("what time is it") == "What time is it."
+    assert await formatter.format_transcript("what time is it") == "What time is it?"
 
 
 @pytest.mark.asyncio
@@ -140,6 +160,11 @@ async def test_local_llm_unreachable_falls_back_to_rules():
         ("hello world", "", False),
         ("what time is it", "I don't have access to the current time.", False),
         ("write a poem", "Roses are red, violets are blue, sugar is sweet and so are you.", False),
+        # Seen live with llama3.2:3b: half the words reused, but an invented answer.
+        ("what time is the meeting tomorrow", "the meeting is scheduled for 2 PM tomorrow", False),
+        ("what time is the meeting tomorrow", "What time is the meeting tomorrow?", True),
+        ("i seen it yesterday", "I saw it yesterday.", True),
+        ("we gonna ship at eight pm", "We are going to ship at 8 PM.", True),
     ],
 )
 def test_guard(raw, cleaned, accepted):
