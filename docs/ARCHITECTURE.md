@@ -121,7 +121,7 @@ flowchart TD
         fmt --> guard{"LLM reply passes<br/>the guard?"}
     end
     asr -.-> backends["Backend, from INFERENCE_BACKEND:<br/>local Faster-Whisper · OpenAI · Groq · custom"]
-    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, ~1 GB RAM)"]
+    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, via Brainito or Ollama)"]
     guard -->|no, or LLM unreachable| rules["Rule cleanup<br/>(regex, offline)"]
     guard -->|yes| out["📝 transcript JSON<br/>back over the WebSocket"]
     rules --> out
@@ -148,6 +148,43 @@ cloud LLM when the cloud backend has a key and the offline rules otherwise; `loc
 small model on a local Ollama-style server that costs about 1 GB of RAM while loaded. The guard drops an
 LLM reply that answers or rewrites what was said, so the rules are the floor, never worse. See
 [the engine README](../services/yapper-engine/README.md) ("Transcript Post-Processing").
+
+### Which local model cleans the text (`POSTPROCESS_MODE=local_llm`)
+
+Several local apps use language models on this machine. **Brainito** is the model manager they share:
+a gateway in front of Ollama that decides which model is loaded. Yapper goes through it so that only
+one model sits in memory, and refuses a model whose license forbids commercial use
+(`src/engine/local_llm.py`).
+
+```mermaid
+flowchart TD
+    req["Cleanup request<br/>formatter.py"] --> up{"Brainito running?<br/>GET /health"}
+    up -->|yes| active["Brainito's active model<br/>GET /api/status, cached 30 s"]
+    up -->|no| ps["Ollama directly:<br/>model already in memory (/api/ps),<br/>else configured or smallest downloaded"]
+    active --> lic{"License allows<br/>commercial use?<br/>/api/show"}
+    ps --> lic
+    lic -->|yes| llm["LLM cleanup<br/>through Brainito or Ollama"]
+    lic -->|no| rules["Rule cleanup"]
+    active -.->|no answer or no token| rules
+    llm --> guard{"Reply passes<br/>the guard?"}
+    guard -->|yes| out["📝 cleaned text"]
+    guard -->|no| rules
+    llm -.->|timed out| warm["Finish loading the model<br/>in the background"]
+    rules --> out
+
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class req,rules,warm ours
+    class up,lic,guard gate
+    class active,ps,llm external
+    class out output
+```
+
+Legend: blue = Yapper engine code, yellow = decisions, grey = Brainito or Ollama (outside this repo),
+green = result. While Brainito runs, Ollama is never called directly: a direct call with other
+settings would load a second copy of the model.
 
 ## How models are downloaded
 

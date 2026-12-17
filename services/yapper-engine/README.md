@@ -213,30 +213,45 @@ about **1 GB of extra RAM**, so it is **off unless you opt in**.
 | :--- | :--- | :---: | :--- |
 | `auto` (default) | Cloud LLM when the cloud backend has a key, otherwise the rules | none locally | cloud only with a key |
 | `off` | Nothing: the raw transcript | none | none |
-| `rules` | Regex cleanup: fillers, "X, actually Y" corrections, capital letter and full stop | <5 MB | none |
-| `local_llm` | A small LLM on a local OpenAI-compatible server (Ollama, llama.cpp server, LM Studio) | ~1 GB, in the LLM server | localhost only |
+| `rules` | Regex cleanup: fillers, "X, actually Y" corrections, capital letter, "?" or "." at the end | <5 MB | none |
+| `local_llm` | A small LLM through Brainito, or Ollama directly | none if another app loaded the model, else ~1-3 GB in Ollama | localhost only |
 
-Turn on the local LLM with [Ollama](https://ollama.com):
+Turn it on with `POSTPROCESS_MODE=local_llm`. Where the request goes:
+
+- **Brainito, when it runs** (`POSTPROCESS_LLM_PROVIDER=auto`, the default). Brainito is the local model
+  manager shared by Yapper, Emiliano and other apps. Yapper sends cleanup to its gateway
+  (`BRAINITO_URL`, default `http://127.0.0.1:11436`) and uses **the model active in Brainito**, so all
+  apps share one loaded model. The token is read from the file the Brainito app writes
+  (`%APPDATA%\com.plaatoos.brainito\api_token` on Windows) unless `BRAINITO_TOKEN` is set. While
+  Brainito runs, Yapper never calls Ollama directly: a direct call with other settings would make Ollama
+  load a second copy of the model.
+- **Ollama directly, when Brainito is not running.** Yapper then shares models itself: it uses a model
+  another app already loaded (`/api/ps`), else `POSTPROCESS_LLM_MODEL` if downloaded, else the smallest
+  downloaded model. Embedding models are skipped. `POSTPROCESS_LLM_SHARE_LOADED=false` always uses
+  `POSTPROCESS_LLM_MODEL`.
 
 ```bash
-ollama pull qwen2.5:1.5b            # ~1 GB download; any small instruct model works
-POSTPROCESS_MODE=local_llm python -m src.main
+POSTPROCESS_MODE=local_llm python -m src.main     # Brainito or Ollama must be running
+ollama pull qwen2.5:1.5b                          # only without Brainito and with no model downloaded
 ```
 
-- **Shares models instead of loading a second one**: before each cleanup the engine asks Ollama which
-  models are in memory (`/api/ps`). If another app, such as Emiliano with `qwen2.5-coder:3b`, already
-  loaded one, Yapper uses it and costs **no extra RAM**. With nothing loaded it uses
-  `POSTPROCESS_LLM_MODEL` if downloaded, else the smallest downloaded model. Embedding models are
-  skipped. Ollama reports models wherever `OLLAMA_MODELS` stores them, an external drive included; if
-  that drive is unplugged, cleanup falls back to the rules. Set `POSTPROCESS_LLM_SHARE_LOADED=false`
-  to always use `POSTPROCESS_LLM_MODEL`.
+- **Licenses are checked.** Before using a model, Yapper reads its license from the model server
+  (`/api/show`) and refuses research-only or non-commercial ones. On this machine that is
+  `qwen2.5-coder:3b` (Qwen Research License); `llama3.2:3b` (Llama 3.2 Community License) and
+  `qwen2.5-coder:7b` (Apache 2.0) are allowed. If Brainito's active model is refused, the rules run:
+  activate another model in Brainito. `POSTPROCESS_LLM_COMMERCIAL_ONLY=false` turns the check off.
 - **RAM is only held while you dictate**: the model lives in the Ollama process, not the engine, and
-  Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Smaller models such as
-  `qwen2.5:0.5b` need ~0.5 GB at some cost in quality.
+  Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Through Brainito, `llama3.2:3b` takes
+  2.9 GB at Brainito's 8,192-token context on a 4 GB GTX 1650. Ollama reports models wherever
+  `OLLAMA_MODELS` stores them, an external drive included; if that drive is unplugged, the rules run.
+- **A cold model loads in the background.** Loading can take half a minute (31 s for `llama3.2:3b` on a
+  GTX 1650). A request that waits longer than `POSTPROCESS_LLM_TIMEOUT` (10 s) gets the rule cleanup,
+  and the engine finishes loading the model in the background so the next utterances take 1 to 2 s.
 - **It cannot make things worse**: the transcript is passed in `<transcript>` tags with an instruction
-  never to answer it, and a reply that grows too much or reuses under half of the spoken words (an
-  answer or a rewrite, not a cleanup) is discarded for the rule cleanup. If the server is not running,
-  the engine falls back to the rules after `POSTPROCESS_LLM_TIMEOUT` seconds.
+  never to answer it. A reply is discarded for the rule cleanup when it grows too much, reuses under
+  half of the spoken words, or adds more than 2 new words (or a quarter of the reply), digits and
+  "gonna"-style forms aside. This caught a live case where a model answered "what time is the meeting
+  tomorrow" with an invented "the meeting is scheduled for 2 PM tomorrow".
 - `GET /health` reports the active mode as `postprocess`. The desktop HUD's in-process fallback reads
   the same setting.
 
@@ -299,9 +314,14 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | `API_BASE_URL` | `str` | `""` | Custom OpenAI-compatible URL (e.g. `http://localhost:8080/v1`) |
 | `API_KEY` | `str` | `""` | Auth key for custom OpenAI-compatible endpoint |
 | `POSTPROCESS_MODE` | `str` | `"auto"` | Text cleanup: `"auto"`, `"off"`, `"rules"`, `"local_llm"` (opt-in, ~1 GB RAM) |
-| `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Local OpenAI-compatible LLM server for `local_llm` |
+| `POSTPROCESS_LLM_PROVIDER` | `str` | `"auto"` | `"auto"` (Brainito when running, else Ollama), `"brainito"`, `"ollama"` |
+| `BRAINITO_URL` | `str` | `"http://127.0.0.1:11436"` | Brainito gateway, the shared local model manager |
+| `BRAINITO_TOKEN` | `str` | `""` | Brainito token; empty reads the Brainito app's `api_token` file |
+| `BRAINITO_TOKEN_FILE` | `str` | `""` | Path of that file, if not in the Brainito app-data folder |
+| `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Ollama (OpenAI-compatible) for `local_llm` without Brainito |
 | `POSTPROCESS_LLM_MODEL` | `str` | `"qwen2.5:1.5b"` | Model name on that server |
 | `POSTPROCESS_LLM_SHARE_LOADED` | `bool` | `true` | Reuse a model another app already loaded in Ollama instead of loading a second |
+| `POSTPROCESS_LLM_COMMERCIAL_ONLY` | `bool` | `true` | Refuse models whose license is research-only or non-commercial |
 | `POSTPROCESS_LLM_TIMEOUT` | `float` | `10.0` | Seconds before falling back to the rules |
 | `LOCAL_WHISPER_MODEL` | `str` | `"tiny.en"` | Faster-Whisper local model size |
 | `LOCAL_WHISPER_DEVICE` | `str` | `"cpu"` | CTranslate2 device (`"cpu"` or `"cuda"`) |
