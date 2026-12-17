@@ -106,3 +106,49 @@ def test_recording_while_compact_keeps_pill_collapsed(hud):
     hud.recorder.is_recording = True
     hud.set_compact(False)
     assert hud.cancel_btn in hud.card.pack_slaves()
+
+
+def test_ink_stroke_is_written_left_to_right_below_the_orb():
+    from clients.hud.config import INK_STROKE_STEPS, ORB_INK_HEIGHT, ORB_SIZE
+    from clients.hud.ui import ink_stroke_points
+
+    assert len(ink_stroke_points(0)) == 2  # only the pen nib, at the left
+    full = ink_stroke_points(INK_STROKE_STEPS)
+    assert ink_stroke_points(INK_STROKE_STEPS + 5) == full
+    xs, ys = full[0::2], full[1::2]
+    assert len(xs) == INK_STROKE_STEPS + 1
+    assert xs == sorted(xs) and 0 < xs[0] and xs[-1] < ORB_SIZE
+    assert all(ORB_SIZE < y < ORB_INK_HEIGHT for y in ys)  # below the circle, inside the canvas
+
+
+def test_compact_shows_writing_animation_while_transcribing(hud, monkeypatch):
+    from clients.hud.config import ORB_INK_HEIGHT, ORB_SIZE
+
+    monkeypatch.setattr(hud, "_process_pipeline", lambda *args: None)
+    hud.recorder.is_recording = True
+    hud.recorder.stop.return_value = (b"wav", b"pcm")
+
+    def ink_items():
+        return hud.orb_btn.find_withtag("ink")
+
+    hud.set_compact(True)
+    hud.stop_recording()
+    hud.root.update()
+    assert hud._is_inking is True
+    assert int(hud.orb_btn.cget("height")) == ORB_INK_HEIGHT
+    assert ink_items()
+
+    # Full pill already says "Flow Inking...": no stroke there, and it comes back when collapsed again
+    hud.set_compact(False)
+    assert not ink_items()
+    assert int(hud.orb_btn.cget("height")) == ORB_SIZE
+    hud.set_compact(True)
+    assert ink_items()
+
+    hud._reset_ui_idle()
+    hud.root.update()
+    assert hud._is_inking is False
+    assert hud._ink_after_id is None
+    assert not ink_items()
+    assert int(hud.orb_btn.cget("height")) == ORB_SIZE
+    assert int(hud.card.cget("pady")) == 8
