@@ -8,6 +8,7 @@ Which one runs is chosen by ``POSTPROCESS_MODE``: the local LLM is opt-in becaus
 roughly 1 GB of extra RAM in the LLM server while the model is loaded.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -49,6 +50,9 @@ TRANSCRIPT_TAG_REGEX = re.compile(r"</?transcript>", flags=re.IGNORECASE)
 GUARD_MAX_GROWTH = 1.6
 GUARD_GROWTH_SLACK_WORDS = 4
 GUARD_MIN_WORD_OVERLAP = 0.5
+
+# A cold local model can take half a minute to load (31 s for llama3.2:3b on a GTX 1650).
+LOCAL_WARM_UP_TIMEOUT_SECONDS = 120.0
 
 CORRECTION_REGEX = re.compile(r"(.*?)(,\s*|\s+)actually\s+(.*)", flags=re.IGNORECASE)
 
@@ -104,6 +108,8 @@ class FlowFormatter:
         self._client = None
         self._resolved_model = None
         self._local_clients: Dict[Tuple[str, str], Any] = {}
+        self._warming: Optional[asyncio.Task] = None
+        self._last_target: Optional[LocalLLMTarget] = None
 
     def _resolve_client_config(self):
         """Determine API credentials and target model based on active backend."""
@@ -165,11 +171,34 @@ class FlowFormatter:
             target = await resolve_local_target()
             if target is None:
                 return None, None
+            self._last_target = target
             return self._local_client(target), target.model
         client = self._get_client()
         if client is None:
             return None, None
         return client, self._resolved_model or "gpt-4o-mini"
+
+    def _warm_up_after_timeout(self) -> None:
+        """After a local request timed out (usually a model still loading), finish loading it in the
+        background so the next utterances are fast; the timed-out one already fell back to the rules."""
+        target = self._last_target
+        if target is None or self._mode != "local_llm" or (self._warming and not self._warming.done()):
+            return
+
+        async def warm() -> None:
+            try:
+                client = self._local_client(target).with_options(timeout=LOCAL_WARM_UP_TIMEOUT_SECONDS)
+                await client.chat.completions.create(
+                    model=target.model, messages=[{"role": "user", "content": "ok"}], max_tokens=1
+                )
+                logger.info("Local cleanup model %s is loaded", target.model)
+            except Exception as exc:  # noqa: BLE001 - warm-up is best effort
+                logger.warning("Could not load local cleanup model %s: %s", target.model, exc)
+
+        try:
+            self._warming = asyncio.get_running_loop().create_task(warm())
+        except RuntimeError:
+            self._warming = None
 
     def _regex_fallback_cleanup(self, raw_text: str) -> str:
         """Lightweight deterministic cleanup when no LLM API is available."""
@@ -224,6 +253,8 @@ class FlowFormatter:
             return cleaned
         except Exception as exc:
             logger.warning("LLM Flow post-processing fallback engaged due to error: %s", exc)
+            if "timed out" in str(exc).lower() or isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+                self._warm_up_after_timeout()
             return self._regex_fallback_cleanup(clean_input)
 
     async def extract_action(self, raw_text: str, schema_json: Dict[str, Any]) -> Dict[str, Any]:

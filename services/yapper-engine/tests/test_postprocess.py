@@ -47,7 +47,11 @@ def no_local_servers(monkeypatch, tmp_path):
         return ""
 
     monkeypatch.setattr(local_llm, "_ollama_models", no_models)
+    async def not_running(*_args, **_kwargs):
+        return False
+
     monkeypatch.setattr(local_llm, "_model_license", no_license)
+    monkeypatch.setattr(local_llm, "_brainito_running", not_running)
     monkeypatch.setattr(settings, "BRAINITO_TOKEN", "")
     monkeypatch.setattr(settings, "BRAINITO_TOKEN_FILE", str(tmp_path / "missing_token"))
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_PROVIDER", "auto")
@@ -251,13 +255,17 @@ async def test_license_check_can_be_switched_off(monkeypatch):
 # --- Brainito, the shared model manager --------------------------------------------------------
 
 
-def _fake_brainito(monkeypatch, model, calls=None):
+def _fake_brainito(monkeypatch, model, calls=None, running=True):
     async def fake_active_model(base_url, token):
         if calls is not None:
             calls.append((base_url, token))
         return model
 
+    async def fake_running(base_url):
+        return running
+
     monkeypatch.setattr(local_llm, "_brainito_active_model", fake_active_model)
+    monkeypatch.setattr(local_llm, "_brainito_running", fake_running)
 
 
 def test_brainito_token_is_read_from_its_token_file(monkeypatch, tmp_path):
@@ -298,9 +306,38 @@ async def test_brainito_license_check_goes_through_its_gateway(monkeypatch):
 @pytest.mark.asyncio
 async def test_without_brainito_auto_falls_back_to_ollama(monkeypatch):
     monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
-    _fake_brainito(monkeypatch, None)
+    _fake_brainito(monkeypatch, None, running=False)
     target = await local_llm.resolve_local_target()
     assert target.provider == "ollama"
+
+
+@pytest.mark.asyncio
+async def test_running_brainito_is_never_bypassed(monkeypatch):
+    """Brainito up but its status slow or the token missing: rules, not a second model via Ollama."""
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
+    _fake_brainito(monkeypatch, None, running=True)
+    assert await local_llm.resolve_local_target() is None
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "")
+    _fake_brainito(monkeypatch, "llama3.2:3b", running=True)
+    assert await local_llm.resolve_local_target() is None
+
+
+@pytest.mark.asyncio
+async def test_timeout_falls_back_and_warms_the_model_up(monkeypatch):
+    import asyncio
+
+    formatter, create = _formatter_with_reply("unused")
+    warm_up = AsyncMock()
+    slow = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    slow.with_options = lambda **_kwargs: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=warm_up))
+    )
+    formatter._local_client = lambda target: slow
+    create.side_effect = TimeoutError("Request timed out.")
+    assert await formatter.format_transcript("uh hello world") == "Hello world."
+    await asyncio.wait_for(formatter._warming, timeout=1)
+    assert warm_up.call_args.kwargs["max_tokens"] == 1
+    assert warm_up.call_args.kwargs["model"] == "qwen2.5:1.5b"
 
 
 @pytest.mark.asyncio

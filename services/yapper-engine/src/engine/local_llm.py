@@ -183,20 +183,34 @@ async def pick_local_model(configured: str) -> Optional[str]:
     return chosen
 
 
+async def _brainito_running(base_url: str) -> bool:
+    """True when Brainito's gateway answers ``GET /health`` (no token needed)."""
+    try:
+        async with httpx.AsyncClient(timeout=1.0) as http:
+            response = await http.get(f"{base_url}/health")
+            return response.status_code == 200 and response.json().get("service") == "brainito"
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
 async def _brainito_active_model(base_url: str, token: str) -> Optional[str]:
-    """The model active in Brainito (``GET /api/status``), cached briefly; None if Brainito is not running."""
+    """The model active in Brainito (``GET /api/status``), cached briefly; None if it cannot say.
+
+    /api/status also scans the hardware, which takes a few seconds, hence the cache.
+    """
     cached = _brainito_cache.get(base_url)
     if cached and time.monotonic() - cached[0] < BRAINITO_STATUS_TTL_SECONDS:
         return cached[1]
     model: Optional[str] = None
     try:
-        async with httpx.AsyncClient(timeout=2.0, headers={"Authorization": f"Bearer {token}"}) as http:
+        async with httpx.AsyncClient(timeout=6.0, headers={"Authorization": f"Bearer {token}"}) as http:
             response = await http.get(f"{base_url}/api/status")
             response.raise_for_status()
             model = str(response.json().get("model") or "") or None
     except (httpx.HTTPError, ValueError):
         model = None
-    _brainito_cache[base_url] = (time.monotonic(), model)
+    if model:
+        _brainito_cache[base_url] = (time.monotonic(), model)
     return model
 
 
@@ -206,13 +220,22 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
     POSTPROCESS_LLM_PROVIDER: 'brainito' uses only Brainito, 'ollama' only Ollama directly, and 'auto'
     uses Brainito when it is running and Ollama otherwise. Brainito decides the model; Yapper only
     refuses it when its license forbids commercial use, and then falls back to the rules rather than
-    loading a different model behind Brainito's back.
+    loading a different model behind Brainito's back. While Brainito runs, Ollama is never called
+    directly, even when Brainito cannot answer: a direct call with other settings would load a second
+    copy of the model.
     """
     provider = settings.POSTPROCESS_LLM_PROVIDER
     if provider in ("auto", "brainito"):
         base_url = settings.BRAINITO_URL.rstrip("/")
         token = brainito_token()
-        model = await _brainito_active_model(base_url, token) if token else None
+        running = await _brainito_running(base_url)
+        model = await _brainito_active_model(base_url, token) if running and token else None
+        if running and not model:
+            logger.warning(
+                "Brainito is running but did not name its active model%s; using the rule cleanup.",
+                "" if token else " (no token: set BRAINITO_TOKEN or BRAINITO_TOKEN_FILE)",
+            )
+            return None
         if model:
             headers = {"Authorization": f"Bearer {token}"}
             if not await model_allowed(f"{base_url}/ollama", model, headers=headers):
