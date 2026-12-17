@@ -34,7 +34,28 @@ FILLER_REGEX = re.compile(
     flags=re.IGNORECASE,
 )
 MULTISPACE_REGEX = re.compile(r"\s+")
-CORRECTION_REGEX = re.compile(r"(.*?)(?:,\s*|\s+)actually\s+(.*)", flags=re.IGNORECASE)
+CORRECTION_REGEX = re.compile(r"(.*?)(,\s*|\s+)actually\s+(.*)", flags=re.IGNORECASE)
+
+
+def _apply_self_correction(text: str) -> str:
+    """Resolve "X actually Y" self-corrections without dropping words that were not corrected.
+
+    "book table four actually table five" -> "book table five": the correction restarts at the
+    last earlier copy of its first word. Without such a restart point, only a comma-delimited
+    "actually" is a correction ("at 7, actually 8 PM" -> "8 PM"); "I actually like it" is kept.
+    """
+    match = CORRECTION_REGEX.search(text)
+    if not match:
+        return text
+    before, separator, after = match.group(1), match.group(2), match.group(3).strip()
+    first_word = after.split()[0].lower() if after else ""
+    words_before = before.split()
+    for index in range(len(words_before) - 1, -1, -1):
+        if words_before[index].lower().strip(",.") == first_word:
+            return " ".join(words_before[:index] + [after])
+    if separator.strip() == ",":
+        return after
+    return text
 
 
 class FlowFormatter:
@@ -97,9 +118,7 @@ class FlowFormatter:
         text = raw_text.strip()
 
         # Handle simple self-corrections like: "Table four, actually table five" -> "table five"
-        match = CORRECTION_REGEX.search(text)
-        if match:
-            text = match.group(2).strip()
+        text = _apply_self_correction(text)
 
         # Strip common filler tokens
         text = FILLER_REGEX.sub("", text)
