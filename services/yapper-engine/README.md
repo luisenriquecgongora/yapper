@@ -223,6 +223,13 @@ ollama pull qwen2.5:1.5b            # ~1 GB download; any small instruct model w
 POSTPROCESS_MODE=local_llm python -m src.main
 ```
 
+- **Shares models instead of loading a second one**: before each cleanup the engine asks Ollama which
+  models are in memory (`/api/ps`). If another app, such as Emiliano with `qwen2.5-coder:3b`, already
+  loaded one, Yapper uses it and costs **no extra RAM**. With nothing loaded it uses
+  `POSTPROCESS_LLM_MODEL` if downloaded, else the smallest downloaded model. Embedding models are
+  skipped. Ollama reports models wherever `OLLAMA_MODELS` stores them, an external drive included; if
+  that drive is unplugged, cleanup falls back to the rules. Set `POSTPROCESS_LLM_SHARE_LOADED=false`
+  to always use `POSTPROCESS_LLM_MODEL`.
 - **RAM is only held while you dictate**: the model lives in the Ollama process, not the engine, and
   Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Smaller models such as
   `qwen2.5:0.5b` need ~0.5 GB at some cost in quality.
@@ -294,6 +301,7 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | `POSTPROCESS_MODE` | `str` | `"auto"` | Text cleanup: `"auto"`, `"off"`, `"rules"`, `"local_llm"` (opt-in, ~1 GB RAM) |
 | `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Local OpenAI-compatible LLM server for `local_llm` |
 | `POSTPROCESS_LLM_MODEL` | `str` | `"qwen2.5:1.5b"` | Model name on that server |
+| `POSTPROCESS_LLM_SHARE_LOADED` | `bool` | `true` | Reuse a model another app already loaded in Ollama instead of loading a second |
 | `POSTPROCESS_LLM_TIMEOUT` | `float` | `10.0` | Seconds before falling back to the rules |
 | `LOCAL_WHISPER_MODEL` | `str` | `"tiny.en"` | Faster-Whisper local model size |
 | `LOCAL_WHISPER_DEVICE` | `str` | `"cpu"` | CTranslate2 device (`"cpu"` or `"cuda"`) |
