@@ -14,15 +14,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import datetime
-import html
 import http.server
 import json
-import os
 import socketserver
 import sys
-import threading
-import time
 import webbrowser
 from pathlib import Path
 
@@ -497,13 +492,13 @@ def run_hud(log_file: Path, port: int, open_browser: bool) -> None:
     HudServer.pause_file = log_file.parent / ".cowork-pause"
 
     url = f"http://localhost:{port}/"
-    print(f"=================================================================")
-    print(f"           COWORK LIVE VISION HUD & REAL-TIME SIDECAR            ")
-    print(f"=================================================================")
+    print("=================================================================")
+    print("           COWORK LIVE VISION HUD & REAL-TIME SIDECAR            ")
+    print("=================================================================")
     print(f"  Streaming log:  {HudServer.log_path}")
     print(f"  Pause lock:     {HudServer.pause_file}")
     print(f"  Live Dashboard: {url}")
-    print(f"=================================================================")
+    print("=================================================================")
 
     if open_browser:
         webbrowser.open(url)
@@ -539,7 +534,7 @@ def main() -> int:
                 break
 
     if not target or not target.exists():
-        print(f"Error: Log file not found. Provide --log path/to/business_logs.jsonl")
+        print("Error: Log file not found. Provide --log path/to/business_logs.jsonl")
         return 1
 
     run_hud(target, args.port, args.open)
