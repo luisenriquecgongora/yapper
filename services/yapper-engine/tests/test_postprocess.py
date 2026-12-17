@@ -6,13 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.config import settings
-from src.engine import formatter as formatter_module
-from src.engine.formatter import (
-    FlowFormatter,
-    _accept_llm_output,
-    _apply_self_correction,
-    choose_shared_model,
-)
+from src.engine import local_llm
+from src.engine.formatter import FlowFormatter, _accept_llm_output, _apply_self_correction
+from src.engine.local_llm import choose_shared_model
 
 
 @pytest.mark.parametrize(
@@ -158,7 +154,8 @@ async def test_local_llm_request_uses_model_already_in_memory(monkeypatch):
         paths.append((native_base_url, path))
         return [CODER_3B] if path == "/api/ps" else [LLAMA_3B]
 
-    monkeypatch.setattr(formatter_module, "_ollama_models", fake_models)
+    monkeypatch.setattr(local_llm, "_ollama_models", fake_models)
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_COMMERCIAL_ONLY", False)
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_URL", "http://localhost:11434/v1")
     formatter, create = _formatter_with_reply("Hello world.")
     await formatter.format_transcript("hello world")
@@ -171,7 +168,8 @@ async def test_sharing_can_be_switched_off(monkeypatch):
     async def fail(*_args, **_kwargs):
         raise AssertionError("Ollama should not be asked when sharing is off")
 
-    monkeypatch.setattr(formatter_module, "_ollama_models", fail)
+    monkeypatch.setattr(local_llm, "_ollama_models", fail)
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_COMMERCIAL_ONLY", False)
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_SHARE_LOADED", False)
     formatter, create = _formatter_with_reply("Hello world.")
     await formatter.format_transcript("hello world")

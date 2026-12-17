@@ -100,6 +100,13 @@ class Settings(BaseSettings):
             "second one (no extra RAM); also use any downloaded model if POSTPROCESS_LLM_MODEL is missing"
         ),
     )
+    POSTPROCESS_LLM_COMMERCIAL_ONLY: bool = Field(
+        default=True,
+        description=(
+            "In 'local_llm' mode, never use a model whose license is research-only or non-commercial "
+            "(read from the model server); the rules run instead"
+        ),
+    )
     POSTPROCESS_LLM_TIMEOUT: float = Field(
         default=10.0,
         gt=0.0,

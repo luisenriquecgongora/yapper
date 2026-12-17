@@ -14,7 +14,7 @@ import re
 from typing import Any, Dict, Optional
 
 from ..config import settings
-from .local_llm import _ollama_models, choose_shared_model
+from .local_llm import pick_local_model
 
 logger = logging.getLogger(__name__)
 
@@ -155,20 +155,12 @@ class FlowFormatter:
                 self._resolved_model = model
         return self._client
 
-    async def _active_model(self) -> str:
-        """Model for this request; in ``local_llm`` mode, prefer one another app already loaded."""
+    async def _active_model(self) -> Optional[str]:
+        """Model for this request; None when ``local_llm`` finds no model it may use."""
         configured = self._resolved_model or "gpt-4o-mini"
-        if self._mode != "local_llm" or self._explicit_key is not None or not settings.POSTPROCESS_LLM_SHARE_LOADED:
+        if self._mode != "local_llm" or self._explicit_key is not None:
             return configured
-        native = settings.POSTPROCESS_LLM_URL.rstrip("/")
-        if native.endswith("/v1"):
-            native = native[: -len("/v1")]
-        loaded = await _ollama_models(native, "/api/ps", timeout=1.0)
-        installed = [] if loaded else await _ollama_models(native, "/api/tags", timeout=1.0)
-        chosen = choose_shared_model(configured, loaded, installed)
-        if chosen != configured:
-            logger.info("Post-processing with %s, which is already available, instead of %s", chosen, configured)
-        return chosen
+        return await pick_local_model(configured)
 
     def _regex_fallback_cleanup(self, raw_text: str) -> str:
         """Lightweight deterministic cleanup when no LLM API is available."""
@@ -206,9 +198,13 @@ class FlowFormatter:
         if client is None:
             return self._regex_fallback_cleanup(clean_input)
 
+        model = await self._active_model()
+        if model is None:
+            return self._regex_fallback_cleanup(clean_input)
+
         try:
             chat_completion = await client.chat.completions.create(
-                model=await self._active_model(),
+                model=model,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT_FLOW},
                     {"role": "user", "content": f"<transcript>{clean_input}</transcript>"},
@@ -232,7 +228,8 @@ class FlowFormatter:
             return {}
 
         client = self._get_client()
-        if client is None:
+        model = await self._active_model() if client is not None else None
+        if client is None or model is None:
             return {"raw": raw_text.strip()}
 
         prompt = (
@@ -243,7 +240,7 @@ class FlowFormatter:
 
         try:
             chat_completion = await client.chat.completions.create(
-                model=await self._active_model(),
+                model=model,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT_ACTION},
                     {"role": "user", "content": prompt},
