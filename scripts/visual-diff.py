@@ -25,7 +25,6 @@ import argparse
 import ast
 import base64
 import io
-import os
 import re
 import subprocess
 import sys

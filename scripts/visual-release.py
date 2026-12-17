@@ -18,14 +18,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import ast
 import datetime
-import html
-import json
-import re
 import subprocess
 import sys
-import webbrowser
 from collections import defaultdict
 from pathlib import Path
 

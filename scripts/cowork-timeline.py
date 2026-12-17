@@ -17,7 +17,6 @@ import argparse
 import datetime
 import html
 import json
-import os
 import sys
 import webbrowser
 from pathlib import Path
@@ -783,8 +782,8 @@ def main() -> int:
                 break
 
     if not target_path or not target_path.exists():
-        print(f"Error: Log file not found. Please provide a path to a JSONL log file.")
-        print(f"Usage: python scripts/cowork-timeline.py path/to/business_logs.jsonl --open")
+        print("Error: Log file not found. Please provide a path to a JSONL log file.")
+        print("Usage: python scripts/cowork-timeline.py path/to/business_logs.jsonl --open")
         return 1
 
     print(f"Reading event stream: {target_path}")
