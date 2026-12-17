@@ -95,3 +95,10 @@ PILL_HEIGHT = 52
 EXPANDED_HEIGHT = 445
 COMPACT_GRIP_WIDTH = 8  # left-edge strip; double-click toggles the orb-only compact pill
 COMPACT_TOGGLE_DEBOUNCE_MS = 500
+
+# Compact-mode "writing" animation drawn under the orb while transcribing & typing
+ORB_SIZE = 26  # orb canvas size in the normal pill
+ORB_INK_HEIGHT = 38  # orb canvas height while the ink stroke is shown below the circle
+INK_STROKE_STEPS = 12  # frames for the pen to write the stroke left to right
+INK_HOLD_STEPS = 4  # frames the finished stroke stays before it is written again
+INK_TICK_MS = 70

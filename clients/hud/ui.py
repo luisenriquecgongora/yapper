@@ -3,6 +3,7 @@
 import ctypes
 import json
 import logging
+import math
 import os
 import queue
 import sys
@@ -20,7 +21,12 @@ from .config import (
     DEFAULT_HOTKEY_LABEL,
     EXPANDED_HEIGHT,
     HISTORY_PAGE_SIZE,
+    INK_HOLD_STEPS,
+    INK_STROKE_STEPS,
+    INK_TICK_MS,
     IS_WINDOWS,
+    ORB_INK_HEIGHT,
+    ORB_SIZE,
     PILL_HEIGHT,
     PILL_WIDTH,
     SETTINGS_DIR,
@@ -40,6 +46,20 @@ logger = logging.getLogger("yapper.hud.ui")
 
 HISTORY_SEARCH_PLACEHOLDER = "Search what you said..."
 HISTORY_PREVIEW_LIMIT = 96
+
+
+def ink_stroke_points(steps_done: int) -> list[float]:
+    """Flat x, y list of the handwriting stroke drawn under the orb, written up to ``steps_done``.
+
+    The stroke is a small cursive-like wave across the orb's width, below the circle.
+    """
+    steps_done = max(0, min(steps_done, INK_STROKE_STEPS))
+    left, right, baseline = 3.0, ORB_SIZE - 3.0, ORB_SIZE + 6.0
+    points: list[float] = []
+    for i in range(steps_done + 1):
+        x = left + (right - left) * i / INK_STROKE_STEPS
+        points += [x, baseline + 2.2 * math.sin((x - left) * 0.9)]
+    return points
 
 
 def bind_hover(widget: tk.Widget, normal_bg: str, hover_bg: str, normal_fg: Optional[str] = None, hover_fg: Optional[str] = None) -> None:
@@ -101,6 +121,9 @@ class YapperDesktopHUD:
         self.is_settings_open = False
         self.is_history_open = False
         self.is_compact = False
+        self._is_inking = False
+        self._ink_step = 0
+        self._ink_after_id: Optional[str] = None
         self._compact_packed: list[tuple[tk.Widget, dict]] = []
         self._compact_toggled_at: Optional[int] = None
         self.history_page = 1
@@ -258,8 +281,8 @@ class YapperDesktopHUD:
         # Left: Interactive Red Wax Seal Voice Orb Button & Indicator
         self.orb_btn = tk.Canvas(
             self.card,
-            width=26,
-            height=26,
+            width=ORB_SIZE,
+            height=ORB_SIZE,
             bg=THEME["bg_card"],
             highlightthickness=0,
             cursor="hand2",
@@ -1516,7 +1539,59 @@ class YapperDesktopHUD:
                 self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
             self.is_compact = False
             width = PILL_WIDTH
+        self._sync_ink_layout()
         self.root.geometry(f"{width}x{PILL_HEIGHT}+{cur_x}+{cur_y}")
+
+    # -------------------------------------------------------------------------
+    # Compact Mode: "writing" animation under the orb while transcribing & typing
+    # -------------------------------------------------------------------------
+    def _start_inking(self) -> None:
+        """Show that text is being transcribed and typed; visible in compact mode, where no text is."""
+        self._is_inking = True
+        self._ink_step = 0
+        self._sync_ink_layout()
+        if self._ink_after_id is None:
+            self._ink_tick()
+
+    def _stop_inking(self) -> None:
+        self._is_inking = False
+        if self._ink_after_id is not None:
+            self.root.after_cancel(self._ink_after_id)
+            self._ink_after_id = None
+        self._sync_ink_layout()
+
+    def _sync_ink_layout(self) -> None:
+        """Make room under the orb for the stroke only while inking in compact mode."""
+        show = self._is_inking and self.is_compact
+        self.orb_btn.config(height=ORB_INK_HEIGHT if show else ORB_SIZE)
+        self.card.config(pady=3 if show else 8)
+        if show:
+            self._draw_ink_stroke(self._ink_step)
+        else:
+            self.orb_btn.delete("ink")
+
+    def _ink_tick(self) -> None:
+        self._ink_after_id = None
+        if not self._is_inking:
+            return
+        if self.is_compact:
+            self._draw_ink_stroke(self._ink_step)
+        self._ink_step = (self._ink_step + 1) % (INK_STROKE_STEPS + INK_HOLD_STEPS)
+        self._ink_after_id = self.root.after(INK_TICK_MS, self._ink_tick)
+
+    def _draw_ink_stroke(self, step: int) -> None:
+        """Draw the stroke written so far, with the pen nib at its tip."""
+        self.orb_btn.delete("ink")
+        points = ink_stroke_points(step)
+        if len(points) >= 4:
+            self.orb_btn.create_line(
+                *points, fill=THEME["accent_amber"], width=1.6, smooth=True, capstyle="round", tags="ink",
+            )
+        nib_x, nib_y = points[-2], points[-1]
+        self.orb_btn.create_oval(
+            nib_x - 1.8, nib_y - 1.8, nib_x + 1.8, nib_y + 1.8,
+            fill=THEME["accent_amber_border"], outline="", tags="ink",
+        )
 
     def toggle_compact(self) -> None:
         self.set_compact(not self.is_compact)
@@ -1824,6 +1899,7 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_amber"], outline=THEME["accent_amber_border"])
         self.title_label.config(text="Flow Inking...", fg=THEME["accent_amber"])
         self.status_label.config(text="Transcribing & typing...")
+        self._start_inking()
 
         threading.Thread(target=self._process_pipeline, args=(wav_bytes, pcm_bytes), daemon=True).start()
 
@@ -1874,6 +1950,7 @@ class YapperDesktopHUD:
             self._reset_ui_idle()
 
     def _reset_ui_idle(self) -> None:
+        self._stop_inking()
         self.cancel_btn.pack_forget()
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
