@@ -118,9 +118,13 @@ flowchart TD
         dsp["1. Denoise<br/>dsp.py"] --> asr["2. Transcribe<br/>transcription.py"]
         asr --> hall["3. Drop hallucinations<br/>hallucination.py"]
         hall --> fmt["4. Format<br/>formatter.py: flow, raw or action mode"]
+        fmt --> guard{"LLM reply passes<br/>the guard?"}
     end
     asr -.-> backends["Backend, from INFERENCE_BACKEND:<br/>local Faster-Whisper · OpenAI · Groq · custom"]
-    fmt --> out["📝 transcript JSON<br/>back over the WebSocket"]
+    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, ~1 GB RAM)"]
+    guard -->|no, or LLM unreachable| rules["Rule cleanup<br/>(regex, offline)"]
+    guard -->|yes| out["📝 transcript JSON<br/>back over the WebSocket"]
+    rules --> out
 
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
     classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12
@@ -129,14 +133,21 @@ flowchart TD
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     class pcm risk
     class origin,vad gate
-    class buffer,dsp,asr,hall,fmt ours
+    class buffer,dsp,asr,hall,fmt,rules ours
+    class guard gate
     class out output
-    class backends external
+    class backends,cleaner external
     class reject risk
     style pipe fill:#eff6ff,stroke:#2563eb
 ```
 
 `INFERENCE_BACKEND=auto` picks a cloud backend when its API key is set, otherwise local Faster-Whisper.
+
+Step 4 makes the transcript read as sensible sentences. `POSTPROCESS_MODE=auto` (the default) uses the
+cloud LLM when the cloud backend has a key and the offline rules otherwise; `local_llm` is an opt-in
+small model on a local Ollama-style server that costs about 1 GB of RAM while loaded. The guard drops an
+LLM reply that answers or rewrites what was said, so the rules are the floor, never worse. See
+[the engine README](../services/yapper-engine/README.md) ("Transcript Post-Processing").
 
 ## How models are downloaded
 
