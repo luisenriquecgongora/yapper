@@ -93,3 +93,5 @@ THEME = {
 PILL_WIDTH = 350
 PILL_HEIGHT = 52
 EXPANDED_HEIGHT = 445
+COMPACT_GRIP_WIDTH = 8  # left-edge strip; double-click toggles the orb-only compact pill
+COMPACT_TOGGLE_DEBOUNCE_MS = 500
