@@ -85,6 +85,25 @@ class Settings(BaseSettings):
             "'rules' (offline regex only), 'local_llm' (opt-in local LLM server; needs ~1 GB extra RAM)"
         ),
     )
+    POSTPROCESS_LLM_PROVIDER: Literal["auto", "brainito", "ollama"] = Field(
+        default="auto",
+        description=(
+            "Local LLM for 'local_llm': 'auto' (Brainito when its gateway runs, else Ollama directly), "
+            "'brainito' (only Brainito) or 'ollama' (only POSTPROCESS_LLM_URL)"
+        ),
+    )
+    BRAINITO_URL: str = Field(
+        default="http://127.0.0.1:11436",
+        description="Brainito gateway, the local model manager shared by Yapper, Emiliano and other apps",
+    )
+    BRAINITO_TOKEN: str = Field(
+        default="",
+        description="Brainito gateway token; empty reads the token file the Brainito app writes",
+    )
+    BRAINITO_TOKEN_FILE: str = Field(
+        default="",
+        description="Path of Brainito's api_token file; empty uses the Brainito app-data folder",
+    )
     POSTPROCESS_LLM_URL: str = Field(
         default="http://localhost:11434/v1",
         description="OpenAI-compatible base URL of the local LLM server for 'local_llm' (Ollama by default)",

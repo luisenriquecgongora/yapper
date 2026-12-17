@@ -8,7 +8,7 @@ import pytest
 from src.config import settings
 from src.engine import local_llm
 from src.engine.formatter import FlowFormatter, _accept_llm_output, _apply_self_correction
-from src.engine.local_llm import choose_shared_model
+from src.engine.local_llm import LocalLLMTarget, choose_shared_model, license_allows_commercial
 
 
 @pytest.mark.parametrize(
@@ -32,14 +32,38 @@ async def test_rules_cleanup_keeps_words_before_actually():
 
 # --- POSTPROCESS_MODE and the local LLM -------------------------------------------------------
 
+QWEN_RESEARCH = "Qwen RESEARCH LICENSE AGREEMENT ... use the Materials for Non-Commercial purposes only"
+APACHE = "Apache License Version 2.0, January 2004"
+
+
+@pytest.fixture(autouse=True)
+def no_local_servers(monkeypatch, tmp_path):
+    """No test reaches a real Ollama or Brainito; tests that need one stub it themselves."""
+
+    async def no_models(*_args, **_kwargs):
+        return []
+
+    async def no_license(*_args, **_kwargs):
+        return ""
+
+    monkeypatch.setattr(local_llm, "_ollama_models", no_models)
+    monkeypatch.setattr(local_llm, "_model_license", no_license)
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "")
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN_FILE", str(tmp_path / "missing_token"))
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_MODEL", "qwen2.5:1.5b")
+    local_llm._license_cache.clear()
+    local_llm._brainito_cache.clear()
+
+
 def _formatter_with_reply(reply: str, mode: str = "local_llm") -> tuple[FlowFormatter, AsyncMock]:
     """A formatter whose LLM client is a stub returning ``reply``."""
     formatter = FlowFormatter(mode=mode)
     create = AsyncMock(
         return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
     )
-    formatter._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    formatter._resolved_model = "stub-model"
+    stub = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    formatter._local_client = lambda target: stub
     return formatter, create
 
 
@@ -64,16 +88,16 @@ async def test_rules_mode_never_builds_an_llm_client(monkeypatch):
     assert await formatter.format_transcript("uh hello world") == "Hello world."
 
 
-def test_local_llm_mode_targets_local_server_with_short_timeout(monkeypatch):
+@pytest.mark.asyncio
+async def test_local_llm_without_brainito_targets_ollama_with_short_timeout(monkeypatch):
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_URL", "http://localhost:11434/v1")
-    monkeypatch.setattr(settings, "POSTPROCESS_LLM_MODEL", "qwen2.5:1.5b")
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_TIMEOUT", 3.0)
-    formatter = FlowFormatter(mode="local_llm")
-    client = formatter._get_client()
+    target = await local_llm.resolve_local_target()
+    assert target == LocalLLMTarget("ollama", "http://localhost:11434/v1", "local", "qwen2.5:1.5b")
+    client = FlowFormatter(mode="local_llm")._local_client(target)
     assert str(client.base_url).startswith("http://localhost:11434/v1")
     assert client.timeout == 3.0
     assert client.max_retries == 0
-    assert formatter._resolved_model == "qwen2.5:1.5b"
 
 
 @pytest.mark.asyncio
@@ -152,14 +176,13 @@ async def test_local_llm_request_uses_model_already_in_memory(monkeypatch):
 
     async def fake_models(native_base_url, path, timeout):
         paths.append((native_base_url, path))
-        return [CODER_3B] if path == "/api/ps" else [LLAMA_3B]
+        return [CODER_7B] if path == "/api/ps" else [LLAMA_3B]
 
     monkeypatch.setattr(local_llm, "_ollama_models", fake_models)
-    monkeypatch.setattr(settings, "POSTPROCESS_LLM_COMMERCIAL_ONLY", False)
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_URL", "http://localhost:11434/v1")
     formatter, create = _formatter_with_reply("Hello world.")
     await formatter.format_transcript("hello world")
-    assert create.call_args.kwargs["model"] == "qwen2.5-coder:3b"
+    assert create.call_args.kwargs["model"] == "qwen2.5-coder:7b"
     assert paths == [("http://localhost:11434", "/api/ps")]
 
 
@@ -169,8 +192,130 @@ async def test_sharing_can_be_switched_off(monkeypatch):
         raise AssertionError("Ollama should not be asked when sharing is off")
 
     monkeypatch.setattr(local_llm, "_ollama_models", fail)
-    monkeypatch.setattr(settings, "POSTPROCESS_LLM_COMMERCIAL_ONLY", False)
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_SHARE_LOADED", False)
     formatter, create = _formatter_with_reply("Hello world.")
     await formatter.format_transcript("hello world")
-    assert create.call_args.kwargs["model"] == "stub-model"
+    assert create.call_args.kwargs["model"] == "qwen2.5:1.5b"
+
+
+# --- Licenses ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, allowed",
+    [
+        (QWEN_RESEARCH, False),
+        ("Creative Commons Attribution-NonCommercial 4.0 (CC BY-NC 4.0)", False),
+        (APACHE, True),
+        ("LLAMA 3.2 COMMUNITY LICENSE AGREEMENT", True),
+        ("", True),
+    ],
+)
+def test_license_allows_commercial(text, allowed):
+    assert license_allows_commercial(text) is allowed
+
+
+def _fake_licenses(monkeypatch, licenses):
+    async def fake_license(native_url, model, timeout, headers=None):
+        return licenses.get(model, "")
+
+    monkeypatch.setattr(local_llm, "_model_license", fake_license)
+
+
+@pytest.mark.asyncio
+async def test_picker_skips_loaded_research_only_model(monkeypatch):
+    async def fake_models(native_base_url, path, timeout):
+        return [CODER_3B] if path == "/api/ps" else [CODER_3B, LLAMA_3B]
+
+    monkeypatch.setattr(local_llm, "_ollama_models", fake_models)
+    _fake_licenses(monkeypatch, {"qwen2.5-coder:3b": QWEN_RESEARCH, "llama3.2:3b": "LLAMA 3.2 COMMUNITY LICENSE"})
+    assert await local_llm.pick_local_model("qwen2.5:1.5b") == "llama3.2:3b"
+
+
+@pytest.mark.asyncio
+async def test_research_only_configured_model_falls_back_to_rules(monkeypatch):
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_MODEL", "qwen2.5-coder:3b")
+    _fake_licenses(monkeypatch, {"qwen2.5-coder:3b": QWEN_RESEARCH})
+    formatter, create = _formatter_with_reply("Hello world.")
+    assert await formatter.format_transcript("uh hello world") == "Hello world."
+    create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_license_check_can_be_switched_off(monkeypatch):
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_COMMERCIAL_ONLY", False)
+    _fake_licenses(monkeypatch, {"qwen2.5-coder:3b": QWEN_RESEARCH})
+    assert await local_llm.pick_local_model("qwen2.5-coder:3b") == "qwen2.5-coder:3b"
+
+
+# --- Brainito, the shared model manager --------------------------------------------------------
+
+
+def _fake_brainito(monkeypatch, model, calls=None):
+    async def fake_active_model(base_url, token):
+        if calls is not None:
+            calls.append((base_url, token))
+        return model
+
+    monkeypatch.setattr(local_llm, "_brainito_active_model", fake_active_model)
+
+
+def test_brainito_token_is_read_from_its_token_file(monkeypatch, tmp_path):
+    token_file = tmp_path / "api_token"
+    token_file.write_text("test-token\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN_FILE", str(token_file))
+    assert local_llm.brainito_token() == "test-token"
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "explicit")
+    assert local_llm.brainito_token() == "explicit"
+
+
+@pytest.mark.asyncio
+async def test_brainito_running_gets_the_request_with_its_active_model(monkeypatch):
+    calls = []
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
+    monkeypatch.setattr(settings, "BRAINITO_URL", "http://127.0.0.1:11436/")
+    _fake_brainito(monkeypatch, "llama3.2:3b", calls)
+    target = await local_llm.resolve_local_target()
+    assert target == LocalLLMTarget("brainito", "http://127.0.0.1:11436/v1", "test-token", "llama3.2:3b")
+    assert calls == [("http://127.0.0.1:11436", "test-token")]
+
+
+@pytest.mark.asyncio
+async def test_brainito_license_check_goes_through_its_gateway(monkeypatch):
+    seen = []
+
+    async def fake_license(native_url, model, timeout, headers=None):
+        seen.append((native_url, model, headers))
+        return QWEN_RESEARCH
+
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
+    _fake_brainito(monkeypatch, "qwen2.5-coder:3b")
+    monkeypatch.setattr(local_llm, "_model_license", fake_license)
+    assert await local_llm.resolve_local_target() is None
+    assert seen == [("http://127.0.0.1:11436/ollama", "qwen2.5-coder:3b", {"Authorization": "Bearer test-token"})]
+
+
+@pytest.mark.asyncio
+async def test_without_brainito_auto_falls_back_to_ollama(monkeypatch):
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
+    _fake_brainito(monkeypatch, None)
+    target = await local_llm.resolve_local_target()
+    assert target.provider == "ollama"
+
+
+@pytest.mark.asyncio
+async def test_brainito_only_provider_never_uses_ollama_directly(monkeypatch):
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_PROVIDER", "brainito")
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
+    _fake_brainito(monkeypatch, None)
+    assert await local_llm.resolve_local_target() is None
+
+
+@pytest.mark.asyncio
+async def test_ollama_only_provider_never_asks_brainito(monkeypatch):
+    monkeypatch.setattr(settings, "POSTPROCESS_LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "BRAINITO_TOKEN", "test-token")
+    calls = []
+    _fake_brainito(monkeypatch, "llama3.2:3b", calls)
+    target = await local_llm.resolve_local_target()
+    assert target.provider == "ollama" and calls == []

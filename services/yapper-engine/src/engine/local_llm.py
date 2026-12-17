@@ -1,13 +1,19 @@
 """Choosing the local LLM used for transcript cleanup (``POSTPROCESS_MODE=local_llm``).
 
-Yapper shares models with other local apps instead of loading its own copy, so this module asks the
-model server which models are in memory or downloaded and picks one. Models whose license forbids
+Brainito is the model manager on this machine: when its gateway runs, cleanup goes through it and uses
+the model active there, so every app shares one loaded model. Without Brainito, Yapper talks to Ollama
+directly and shares models itself: it asks which models are in memory or downloaded and picks one. Models whose license forbids
 commercial use (such as the Qwen Research License of ``qwen2.5-coder:3b``) are skipped unless
 ``POSTPROCESS_LLM_COMMERCIAL_ONLY`` is off.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+import os
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -26,6 +32,44 @@ NONCOMMERCIAL_MARKERS = (
 )
 
 _license_cache: Dict[str, bool] = {}
+
+# Brainito's active model, cached so each utterance does not ask Brainito's slower /api/status.
+BRAINITO_STATUS_TTL_SECONDS = 30.0
+_brainito_cache: Dict[str, Tuple[float, Optional[str]]] = {}
+
+BRAINITO_APP_ID = "com.plaatoos.brainito"
+
+
+@dataclass(frozen=True)
+class LocalLLMTarget:
+    """Where a cleanup request goes: an OpenAI-compatible URL, its key, and the model name."""
+
+    provider: str  # "brainito" or "ollama"
+    base_url: str
+    api_key: str
+    model: str
+
+
+def default_brainito_token_file() -> Path:
+    """Where the Brainito desktop app keeps its gateway token (its Tauri app-data folder)."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / BRAINITO_APP_ID / "api_token"
+
+
+def brainito_token() -> str:
+    """BRAINITO_TOKEN, else the token file the Brainito app writes; "" when there is none."""
+    if settings.BRAINITO_TOKEN:
+        return settings.BRAINITO_TOKEN.strip()
+    path = Path(settings.BRAINITO_TOKEN_FILE) if settings.BRAINITO_TOKEN_FILE else default_brainito_token_file()
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def license_allows_commercial(license_text: str) -> bool:
@@ -81,10 +125,12 @@ async def _ollama_models(native_base_url: str, path: str, timeout: float) -> Lis
         return []
 
 
-async def _model_license(native_url: str, model: str, timeout: float) -> str:
+async def _model_license(
+    native_url: str, model: str, timeout: float, headers: Optional[Dict[str, str]] = None
+) -> str:
     """The license text Ollama stores with ``model`` (``POST /api/show``); "" if unavailable."""
     try:
-        async with httpx.AsyncClient(timeout=timeout) as http:
+        async with httpx.AsyncClient(timeout=timeout, headers=headers) as http:
             response = await http.post(f"{native_url}/api/show", json={"model": model})
             response.raise_for_status()
             license_text = response.json().get("license") or ""
@@ -95,13 +141,13 @@ async def _model_license(native_url: str, model: str, timeout: float) -> str:
     return str(license_text)
 
 
-async def model_allowed(native_url: str, model: str) -> bool:
+async def model_allowed(native_url: str, model: str, headers: Optional[Dict[str, str]] = None) -> bool:
     """True when ``model`` may be used: its license allows commercial use, or the check is off."""
     if not settings.POSTPROCESS_LLM_COMMERCIAL_ONLY:
         return True
     key = f"{native_url}|{model}"
     if key not in _license_cache:
-        license_text = await _model_license(native_url, model, timeout=2.0)
+        license_text = await _model_license(native_url, model, timeout=2.0, headers=headers)
         if not license_text:
             return True  # unknown: do not cache, the server may be down or the model missing
         _license_cache[key] = license_allows_commercial(license_text)
@@ -135,3 +181,51 @@ async def pick_local_model(configured: str) -> Optional[str]:
     if chosen != configured:
         logger.info("Post-processing with %s, which is already available, instead of %s", chosen, configured)
     return chosen
+
+
+async def _brainito_active_model(base_url: str, token: str) -> Optional[str]:
+    """The model active in Brainito (``GET /api/status``), cached briefly; None if Brainito is not running."""
+    cached = _brainito_cache.get(base_url)
+    if cached and time.monotonic() - cached[0] < BRAINITO_STATUS_TTL_SECONDS:
+        return cached[1]
+    model: Optional[str] = None
+    try:
+        async with httpx.AsyncClient(timeout=2.0, headers={"Authorization": f"Bearer {token}"}) as http:
+            response = await http.get(f"{base_url}/api/status")
+            response.raise_for_status()
+            model = str(response.json().get("model") or "") or None
+    except (httpx.HTTPError, ValueError):
+        model = None
+    _brainito_cache[base_url] = (time.monotonic(), model)
+    return model
+
+
+async def resolve_local_target() -> Optional[LocalLLMTarget]:
+    """Where to send a local cleanup request, or None to use the rule cleanup.
+
+    POSTPROCESS_LLM_PROVIDER: 'brainito' uses only Brainito, 'ollama' only Ollama directly, and 'auto'
+    uses Brainito when it is running and Ollama otherwise. Brainito decides the model; Yapper only
+    refuses it when its license forbids commercial use, and then falls back to the rules rather than
+    loading a different model behind Brainito's back.
+    """
+    provider = settings.POSTPROCESS_LLM_PROVIDER
+    if provider in ("auto", "brainito"):
+        base_url = settings.BRAINITO_URL.rstrip("/")
+        token = brainito_token()
+        model = await _brainito_active_model(base_url, token) if token else None
+        if model:
+            headers = {"Authorization": f"Bearer {token}"}
+            if not await model_allowed(f"{base_url}/ollama", model, headers=headers):
+                logger.warning(
+                    "Brainito's active model %s has a non-commercial license; activate another model in "
+                    "Brainito or set POSTPROCESS_LLM_COMMERCIAL_ONLY=false. Using the rule cleanup.",
+                    model,
+                )
+                return None
+            return LocalLLMTarget("brainito", f"{base_url}/v1", token, model)
+        if provider == "brainito":
+            return None
+    model = await pick_local_model(settings.POSTPROCESS_LLM_MODEL)
+    if model is None:
+        return None
+    return LocalLLMTarget("ollama", settings.POSTPROCESS_LLM_URL, "local", model)

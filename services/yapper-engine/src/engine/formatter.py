@@ -11,10 +11,10 @@ roughly 1 GB of extra RAM in the LLM server while the model is loaded.
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from ..config import settings
-from .local_llm import pick_local_model
+from .local_llm import LocalLLMTarget, resolve_local_target
 
 logger = logging.getLogger(__name__)
 
@@ -103,16 +103,15 @@ class FlowFormatter:
         self._explicit_model = model
         self._client = None
         self._resolved_model = None
+        self._local_clients: Dict[Tuple[str, str], Any] = {}
 
     def _resolve_client_config(self):
         """Determine API credentials and target model based on active backend."""
         if self._explicit_key is not None:
             return self._explicit_key, self._explicit_base_url, self._explicit_model or "gpt-4o-mini"
 
-        if self._mode in ("off", "rules"):
-            return None, None, None
-        if self._mode == "local_llm":
-            return "local", settings.POSTPROCESS_LLM_URL, settings.POSTPROCESS_LLM_MODEL
+        if self._mode in ("off", "rules", "local_llm"):
+            return None, None, None  # local_llm resolves its target per request, see _client_and_model
 
         backend = settings.effective_backend
 
@@ -142,25 +141,35 @@ class FlowFormatter:
             if api_key or base_url:
                 from openai import AsyncOpenAI
 
-                if self._mode == "local_llm" and self._explicit_key is None:
-                    # Fail fast to the rules when the local server is not running.
-                    self._client = AsyncOpenAI(
-                        api_key=api_key,
-                        base_url=base_url,
-                        timeout=settings.POSTPROCESS_LLM_TIMEOUT,
-                        max_retries=0,
-                    )
-                else:
-                    self._client = AsyncOpenAI(api_key=api_key or "none", base_url=base_url)
+                self._client = AsyncOpenAI(api_key=api_key or "none", base_url=base_url)
                 self._resolved_model = model
         return self._client
 
-    async def _active_model(self) -> Optional[str]:
-        """Model for this request; None when ``local_llm`` finds no model it may use."""
-        configured = self._resolved_model or "gpt-4o-mini"
-        if self._mode != "local_llm" or self._explicit_key is not None:
-            return configured
-        return await pick_local_model(configured)
+    def _local_client(self, target: LocalLLMTarget):
+        """One client per local gateway; short timeout and no retries, so a stopped server falls back fast."""
+        key = (target.base_url, target.api_key)
+        if key not in self._local_clients:
+            from openai import AsyncOpenAI
+
+            self._local_clients[key] = AsyncOpenAI(
+                api_key=target.api_key,
+                base_url=target.base_url,
+                timeout=settings.POSTPROCESS_LLM_TIMEOUT,
+                max_retries=0,
+            )
+        return self._local_clients[key]
+
+    async def _client_and_model(self) -> Tuple[Any, Optional[str]]:
+        """The LLM client and model for this request; (None, None) means use the rule cleanup."""
+        if self._mode == "local_llm" and self._explicit_key is None:
+            target = await resolve_local_target()
+            if target is None:
+                return None, None
+            return self._local_client(target), target.model
+        client = self._get_client()
+        if client is None:
+            return None, None
+        return client, self._resolved_model or "gpt-4o-mini"
 
     def _regex_fallback_cleanup(self, raw_text: str) -> str:
         """Lightweight deterministic cleanup when no LLM API is available."""
@@ -193,13 +202,8 @@ class FlowFormatter:
         if self._mode == "off":
             return clean_input
 
-        client = self._get_client()
-
-        if client is None:
-            return self._regex_fallback_cleanup(clean_input)
-
-        model = await self._active_model()
-        if model is None:
+        client, model = await self._client_and_model()
+        if client is None or model is None:
             return self._regex_fallback_cleanup(clean_input)
 
         try:
@@ -227,8 +231,7 @@ class FlowFormatter:
         if not raw_text or not raw_text.strip():
             return {}
 
-        client = self._get_client()
-        model = await self._active_model() if client is not None else None
+        client, model = await self._client_and_model()
         if client is None or model is None:
             return {"raw": raw_text.strip()}
 
