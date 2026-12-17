@@ -14,6 +14,8 @@ from typing import Any, Callable, Dict, Optional
 from .audio import AudioRecorder
 from .config import (
     AVAILABLE_LANGUAGES,
+    COMPACT_GRIP_WIDTH,
+    COMPACT_TOGGLE_DEBOUNCE_MS,
     DEFAULT_HOTKEY,
     DEFAULT_HOTKEY_LABEL,
     EXPANDED_HEIGHT,
@@ -98,6 +100,9 @@ class YapperDesktopHUD:
         self.current_language = saved.get("language", "en")
         self.is_settings_open = False
         self.is_history_open = False
+        self.is_compact = False
+        self._compact_packed: list[tuple[tk.Widget, dict]] = []
+        self._compact_toggled_at: Optional[int] = None
         self.history_page = 1
         self.history_query = ""
         self._history_total = 0
@@ -225,6 +230,21 @@ class YapperDesktopHUD:
             cursor="fleur",
         )
         self.container.pack(fill="both", expand=True)
+
+        # Left edge grip: double-click collapses the pill to just the record orb (and back)
+        self.edge_grip = tk.Canvas(
+            self.container,
+            width=COMPACT_GRIP_WIDTH,
+            bg=THEME["bg_card"],
+            highlightthickness=0,
+            cursor="sb_h_double_arrow",
+        )
+        self.edge_grip.pack(side="left", fill="y")
+        self._draw_edge_grip(THEME["bg_card"])
+        self.edge_grip.bind("<Configure>", lambda e: self._draw_edge_grip(self.edge_grip.cget("bg")))
+        self.edge_grip.bind("<Double-Button-1>", self._on_edge_grip_double_click)
+        self.edge_grip.bind("<Enter>", lambda e: self._draw_edge_grip(THEME["bg_card_hover"]))
+        self.edge_grip.bind("<Leave>", lambda e: self._draw_edge_grip(THEME["bg_card"]))
 
         # Inner paper card
         self.card = tk.Frame(
@@ -1423,6 +1443,7 @@ class YapperDesktopHUD:
         """Allow dragging floating pill across the monitor."""
         drag_targets = [
             self.container,
+            self.edge_grip,
             self.card,
             self.title_label,
             self.status_label,
@@ -1444,11 +1465,78 @@ class YapperDesktopHUD:
         self.root.geometry(f"+{x}+{y}")
 
     # -------------------------------------------------------------------------
+    # Compact Mode: orb-only pill toggled by double-clicking the left edge grip
+    # -------------------------------------------------------------------------
+    def _draw_edge_grip(self, bg_color: str) -> None:
+        """Paint the left edge grip: three small dots that hint it can be double-clicked."""
+        self.edge_grip.config(bg=bg_color)
+        self.edge_grip.delete("all")
+        mid_x = COMPACT_GRIP_WIDTH / 2
+        mid_y = max(self.edge_grip.winfo_height(), PILL_HEIGHT - 4) / 2
+        for offset in (-6, 0, 6):
+            self.edge_grip.create_oval(
+                mid_x - 1.5, mid_y + offset - 1.5, mid_x + 1.5, mid_y + offset + 1.5,
+                fill=THEME["text_subtle"], outline="",
+            )
+
+    def set_compact(self, compact: bool) -> None:
+        """Collapse the pill to the record orb, or restore the full pill.
+
+        The card's packed children (except the orb) are remembered with their pack
+        options and restored in the same order, so new title-bar buttons need no
+        changes here.
+        """
+        if compact == self.is_compact:
+            return
+        cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
+        if compact:
+            if self.is_settings_open:
+                self.close_settings()
+            if self.is_history_open:
+                self.close_history()
+            self._compact_packed = []
+            for widget in self.card.pack_slaves():
+                if widget is self.orb_btn:
+                    continue
+                if widget is not self.cancel_btn:
+                    info = dict(widget.pack_info())
+                    info.pop("in", None)
+                    self._compact_packed.append((widget, info))
+                widget.pack_forget()
+            self.orb_btn.pack_configure(padx=0)
+            self.is_compact = True
+            self.root.update_idletasks()
+            width = self.container.winfo_reqwidth()
+        else:
+            self.orb_btn.pack_configure(padx=(0, 10))
+            for widget, info in self._compact_packed:
+                widget.pack(**info)
+            self._compact_packed = []
+            if self.recorder.is_recording:
+                self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
+            self.is_compact = False
+            width = PILL_WIDTH
+        self.root.geometry(f"{width}x{PILL_HEIGHT}+{cur_x}+{cur_y}")
+
+    def toggle_compact(self) -> None:
+        self.set_compact(not self.is_compact)
+
+    def _on_edge_grip_double_click(self, event) -> None:
+        # Tk also fires <Double-Button-1> for the 3rd and 4th click of a fast burst;
+        # ignore those so a triple-click does not collapse and immediately expand.
+        last = self._compact_toggled_at
+        if last is not None and 0 <= event.time - last < COMPACT_TOGGLE_DEBOUNCE_MS:
+            return
+        self._compact_toggled_at = event.time
+        self.toggle_compact()
+
+    # -------------------------------------------------------------------------
     # Settings & History Drawer Toggles
     # -------------------------------------------------------------------------
     def open_settings(self) -> None:
         if self.is_settings_open:
             return
+        self.set_compact(False)
         if self.is_history_open:
             self.close_history()
         self.is_settings_open = True
@@ -1482,6 +1570,7 @@ class YapperDesktopHUD:
     def open_history(self) -> None:
         if self.is_history_open:
             return
+        self.set_compact(False)
         if self.is_settings_open:
             self.close_settings()
         self.is_history_open = True
@@ -1690,7 +1779,8 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="normal")
         self.title_label.config(text="Listening...", fg=THEME["accent_red"])
         self.status_label.config(text=f"{DEFAULT_HOTKEY_LABEL} to stop")
-        self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
+        if not self.is_compact:
+            self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
         self._start_recording_pulse()
 
     def _start_recording_pulse(self) -> None:
