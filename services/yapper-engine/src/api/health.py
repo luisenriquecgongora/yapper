@@ -47,6 +47,7 @@ async def health_check() -> Dict[str, Any]:
         "status": "ok",
         "uptime_seconds": round(time.time() - START_TIME, 2),
         "backend": settings.effective_backend,
+        "postprocess": settings.POSTPROCESS_MODE,
         "sample_rate": settings.SAMPLE_RATE,
         "memory_rss_mb": get_memory_rss_mb(),
     }

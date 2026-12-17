@@ -77,6 +77,29 @@ class Settings(BaseSettings):
         description="Model identifier for Groq Flow cleanup post-processor",
     )
 
+    # Transcript post-processing ("make it make sense" cleanup after speech-to-text)
+    POSTPROCESS_MODE: Literal["auto", "off", "rules", "local_llm"] = Field(
+        default="auto",
+        description=(
+            "'auto' (cloud LLM when the cloud backend has a key, else rules), 'off' (raw text), "
+            "'rules' (offline regex only), 'local_llm' (opt-in local LLM server; needs ~1 GB extra RAM)"
+        ),
+    )
+    POSTPROCESS_LLM_URL: str = Field(
+        default="http://localhost:11434/v1",
+        description="OpenAI-compatible base URL of the local LLM server for 'local_llm' (Ollama by default)",
+    )
+    POSTPROCESS_LLM_MODEL: str = Field(
+        default="qwen2.5:1.5b",
+        description="Model name on the local LLM server used by 'local_llm'",
+    )
+    POSTPROCESS_LLM_TIMEOUT: float = Field(
+        default=10.0,
+        gt=0.0,
+        le=120.0,
+        description="Seconds to wait for the local LLM before falling back to rules",
+    )
+
     # Local Faster-Whisper configuration (Zero-cloud fallback)
     LOCAL_WHISPER_MODEL: str = Field(
         default="tiny.en",
