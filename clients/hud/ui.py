@@ -32,6 +32,7 @@ from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility
 from .transcriber import TranscriptionClient
+from .window import minimize_window, show_in_taskbar
 
 logger = logging.getLogger("yapper.hud.ui")
 
@@ -81,6 +82,8 @@ class YapperDesktopHUD:
         # Window styling: Borderless, always-on-top floating pill
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
+        # Borderless windows have no taskbar button on Windows unless we ask for one.
+        self.root.after(0, self._show_in_taskbar)
 
         # Core subsystems
         self.recorder = AudioRecorder()
@@ -283,6 +286,21 @@ class YapperDesktopHUD:
         self.close_btn.pack(side="right", padx=(2, 0))
         self.close_btn.bind("<Button-1>", lambda e: self.quit_app())
         bind_hover(self.close_btn, THEME["bg_card"], THEME["bg_card"], THEME["text_subtle"], THEME["accent_red"])
+
+        # Minimize button (—), left of Close
+        self.minimize_btn = tk.Label(
+            self.card,
+            text="—",
+            font=("Segoe UI", 9),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_card"],
+            cursor="hand2",
+            padx=3,
+            pady=1,
+        )
+        self.minimize_btn.pack(side="right", padx=(2, 0))
+        self.minimize_btn.bind("<Button-1>", lambda e: self.minimize_app())
+        bind_hover(self.minimize_btn, THEME["bg_card"], THEME["bg_card_hover"], THEME["text_subtle"], THEME["text_primary"])
 
         # Settings button (gear icon ⚙)
         self.settings_btn = tk.Label(
@@ -1781,6 +1799,13 @@ class YapperDesktopHUD:
             self.close_settings()
         else:
             self.quit_app()
+
+    def _show_in_taskbar(self) -> None:
+        show_in_taskbar(self.root, get_asset_path("yapper.ico"))
+
+    def minimize_app(self) -> None:
+        """Minimize the HUD to the taskbar; the global hotkey keeps working."""
+        minimize_window(self.root, on_restore=self._show_in_taskbar)
 
     def quit_app(self) -> None:
         if self.recorder.is_recording:
