@@ -3,6 +3,7 @@
 import ctypes
 import json
 import logging
+import math
 import os
 import queue
 import sys
@@ -14,11 +15,18 @@ from typing import Any, Callable, Dict, Optional
 from .audio import AudioRecorder
 from .config import (
     AVAILABLE_LANGUAGES,
+    COMPACT_GRIP_WIDTH,
+    COMPACT_TOGGLE_DEBOUNCE_MS,
     DEFAULT_HOTKEY,
     DEFAULT_HOTKEY_LABEL,
     EXPANDED_HEIGHT,
     HISTORY_PAGE_SIZE,
+    INK_HOLD_STEPS,
+    INK_STROKE_STEPS,
+    INK_TICK_MS,
     IS_WINDOWS,
+    ORB_INK_HEIGHT,
+    ORB_SIZE,
     PILL_HEIGHT,
     PILL_WIDTH,
     SETTINGS_DIR,
@@ -32,11 +40,26 @@ from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility
 from .transcriber import TranscriptionClient
+from .window import minimize_window, show_in_taskbar
 
 logger = logging.getLogger("yapper.hud.ui")
 
 HISTORY_SEARCH_PLACEHOLDER = "Search what you said..."
 HISTORY_PREVIEW_LIMIT = 96
+
+
+def ink_stroke_points(steps_done: int) -> list[float]:
+    """Flat x, y list of the handwriting stroke drawn under the orb, written up to ``steps_done``.
+
+    The stroke is a small cursive-like wave across the orb's width, below the circle.
+    """
+    steps_done = max(0, min(steps_done, INK_STROKE_STEPS))
+    left, right, baseline = 3.0, ORB_SIZE - 3.0, ORB_SIZE + 6.0
+    points: list[float] = []
+    for i in range(steps_done + 1):
+        x = left + (right - left) * i / INK_STROKE_STEPS
+        points += [x, baseline + 2.2 * math.sin((x - left) * 0.9)]
+    return points
 
 
 def bind_hover(widget: tk.Widget, normal_bg: str, hover_bg: str, normal_fg: Optional[str] = None, hover_fg: Optional[str] = None) -> None:
@@ -81,6 +104,8 @@ class YapperDesktopHUD:
         # Window styling: Borderless, always-on-top floating pill
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
+        # Borderless windows have no taskbar button on Windows unless we ask for one.
+        self.root.after(0, self._show_in_taskbar)
 
         # Core subsystems
         self.recorder = AudioRecorder()
@@ -95,6 +120,12 @@ class YapperDesktopHUD:
         self.current_language = saved.get("language", "en")
         self.is_settings_open = False
         self.is_history_open = False
+        self.is_compact = False
+        self._is_inking = False
+        self._ink_step = 0
+        self._ink_after_id: Optional[str] = None
+        self._compact_packed: list[tuple[tk.Widget, dict]] = []
+        self._compact_toggled_at: Optional[int] = None
         self.history_page = 1
         self.history_query = ""
         self._history_total = 0
@@ -223,6 +254,21 @@ class YapperDesktopHUD:
         )
         self.container.pack(fill="both", expand=True)
 
+        # Left edge grip: double-click collapses the pill to just the record orb (and back)
+        self.edge_grip = tk.Canvas(
+            self.container,
+            width=COMPACT_GRIP_WIDTH,
+            bg=THEME["bg_card"],
+            highlightthickness=0,
+            cursor="sb_h_double_arrow",
+        )
+        self.edge_grip.pack(side="left", fill="y")
+        self._draw_edge_grip(THEME["bg_card"])
+        self.edge_grip.bind("<Configure>", lambda e: self._draw_edge_grip(self.edge_grip.cget("bg")))
+        self.edge_grip.bind("<Double-Button-1>", self._on_edge_grip_double_click)
+        self.edge_grip.bind("<Enter>", lambda e: self._draw_edge_grip(THEME["bg_card_hover"]))
+        self.edge_grip.bind("<Leave>", lambda e: self._draw_edge_grip(THEME["bg_card"]))
+
         # Inner paper card
         self.card = tk.Frame(
             self.container,
@@ -235,8 +281,8 @@ class YapperDesktopHUD:
         # Left: Interactive Red Wax Seal Voice Orb Button & Indicator
         self.orb_btn = tk.Canvas(
             self.card,
-            width=26,
-            height=26,
+            width=ORB_SIZE,
+            height=ORB_SIZE,
             bg=THEME["bg_card"],
             highlightthickness=0,
             cursor="hand2",
@@ -283,6 +329,21 @@ class YapperDesktopHUD:
         self.close_btn.pack(side="right", padx=(2, 0))
         self.close_btn.bind("<Button-1>", lambda e: self.quit_app())
         bind_hover(self.close_btn, THEME["bg_card"], THEME["bg_card"], THEME["text_subtle"], THEME["accent_red"])
+
+        # Minimize button (—), left of Close
+        self.minimize_btn = tk.Label(
+            self.card,
+            text="—",
+            font=("Segoe UI", 9),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_card"],
+            cursor="hand2",
+            padx=3,
+            pady=1,
+        )
+        self.minimize_btn.pack(side="right", padx=(2, 0))
+        self.minimize_btn.bind("<Button-1>", lambda e: self.minimize_app())
+        bind_hover(self.minimize_btn, THEME["bg_card"], THEME["bg_card_hover"], THEME["text_subtle"], THEME["text_primary"])
 
         # Settings button (gear icon ⚙)
         self.settings_btn = tk.Label(
@@ -1405,6 +1466,7 @@ class YapperDesktopHUD:
         """Allow dragging floating pill across the monitor."""
         drag_targets = [
             self.container,
+            self.edge_grip,
             self.card,
             self.title_label,
             self.status_label,
@@ -1426,11 +1488,130 @@ class YapperDesktopHUD:
         self.root.geometry(f"+{x}+{y}")
 
     # -------------------------------------------------------------------------
+    # Compact Mode: orb-only pill toggled by double-clicking the left edge grip
+    # -------------------------------------------------------------------------
+    def _draw_edge_grip(self, bg_color: str) -> None:
+        """Paint the left edge grip: three small dots that hint it can be double-clicked."""
+        self.edge_grip.config(bg=bg_color)
+        self.edge_grip.delete("all")
+        mid_x = COMPACT_GRIP_WIDTH / 2
+        mid_y = max(self.edge_grip.winfo_height(), PILL_HEIGHT - 4) / 2
+        for offset in (-6, 0, 6):
+            self.edge_grip.create_oval(
+                mid_x - 1.5, mid_y + offset - 1.5, mid_x + 1.5, mid_y + offset + 1.5,
+                fill=THEME["text_subtle"], outline="",
+            )
+
+    def set_compact(self, compact: bool) -> None:
+        """Collapse the pill to the record orb, or restore the full pill.
+
+        The card's packed children (except the orb) are remembered with their pack
+        options and restored in the same order, so new title-bar buttons need no
+        changes here.
+        """
+        if compact == self.is_compact:
+            return
+        cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
+        if compact:
+            if self.is_settings_open:
+                self.close_settings()
+            if self.is_history_open:
+                self.close_history()
+            self._compact_packed = []
+            for widget in self.card.pack_slaves():
+                if widget is self.orb_btn:
+                    continue
+                if widget is not self.cancel_btn:
+                    info = dict(widget.pack_info())
+                    info.pop("in", None)
+                    self._compact_packed.append((widget, info))
+                widget.pack_forget()
+            self.orb_btn.pack_configure(padx=0)
+            self.is_compact = True
+            self.root.update_idletasks()
+            width = self.container.winfo_reqwidth()
+        else:
+            self.orb_btn.pack_configure(padx=(0, 10))
+            for widget, info in self._compact_packed:
+                widget.pack(**info)
+            self._compact_packed = []
+            if self.recorder.is_recording:
+                self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
+            self.is_compact = False
+            width = PILL_WIDTH
+        self._sync_ink_layout()
+        self.root.geometry(f"{width}x{PILL_HEIGHT}+{cur_x}+{cur_y}")
+
+    # -------------------------------------------------------------------------
+    # Compact Mode: "writing" animation under the orb while transcribing & typing
+    # -------------------------------------------------------------------------
+    def _start_inking(self) -> None:
+        """Show that text is being transcribed and typed; visible in compact mode, where no text is."""
+        self._is_inking = True
+        self._ink_step = 0
+        self._sync_ink_layout()
+        if self._ink_after_id is None:
+            self._ink_tick()
+
+    def _stop_inking(self) -> None:
+        self._is_inking = False
+        if self._ink_after_id is not None:
+            self.root.after_cancel(self._ink_after_id)
+            self._ink_after_id = None
+        self._sync_ink_layout()
+
+    def _sync_ink_layout(self) -> None:
+        """Make room under the orb for the stroke only while inking in compact mode."""
+        show = self._is_inking and self.is_compact
+        self.orb_btn.config(height=ORB_INK_HEIGHT if show else ORB_SIZE)
+        self.card.config(pady=3 if show else 8)
+        if show:
+            self._draw_ink_stroke(self._ink_step)
+        else:
+            self.orb_btn.delete("ink")
+
+    def _ink_tick(self) -> None:
+        self._ink_after_id = None
+        if not self._is_inking:
+            return
+        if self.is_compact:
+            self._draw_ink_stroke(self._ink_step)
+        self._ink_step = (self._ink_step + 1) % (INK_STROKE_STEPS + INK_HOLD_STEPS)
+        self._ink_after_id = self.root.after(INK_TICK_MS, self._ink_tick)
+
+    def _draw_ink_stroke(self, step: int) -> None:
+        """Draw the stroke written so far, with the pen nib at its tip."""
+        self.orb_btn.delete("ink")
+        points = ink_stroke_points(step)
+        if len(points) >= 4:
+            self.orb_btn.create_line(
+                *points, fill=THEME["accent_amber"], width=1.6, smooth=True, capstyle="round", tags="ink",
+            )
+        nib_x, nib_y = points[-2], points[-1]
+        self.orb_btn.create_oval(
+            nib_x - 1.8, nib_y - 1.8, nib_x + 1.8, nib_y + 1.8,
+            fill=THEME["accent_amber_border"], outline="", tags="ink",
+        )
+
+    def toggle_compact(self) -> None:
+        self.set_compact(not self.is_compact)
+
+    def _on_edge_grip_double_click(self, event) -> None:
+        # Tk also fires <Double-Button-1> for the 3rd and 4th click of a fast burst;
+        # ignore those so a triple-click does not collapse and immediately expand.
+        last = self._compact_toggled_at
+        if last is not None and 0 <= event.time - last < COMPACT_TOGGLE_DEBOUNCE_MS:
+            return
+        self._compact_toggled_at = event.time
+        self.toggle_compact()
+
+    # -------------------------------------------------------------------------
     # Settings & History Drawer Toggles
     # -------------------------------------------------------------------------
     def open_settings(self) -> None:
         if self.is_settings_open:
             return
+        self.set_compact(False)
         if self.is_history_open:
             self.close_history()
         self.is_settings_open = True
@@ -1464,6 +1645,7 @@ class YapperDesktopHUD:
     def open_history(self) -> None:
         if self.is_history_open:
             return
+        self.set_compact(False)
         if self.is_settings_open:
             self.close_settings()
         self.is_history_open = True
@@ -1672,7 +1854,8 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="normal")
         self.title_label.config(text="Listening...", fg=THEME["accent_red"])
         self.status_label.config(text=f"{DEFAULT_HOTKEY_LABEL} to stop")
-        self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
+        if not self.is_compact:
+            self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
         self._start_recording_pulse()
 
     def _start_recording_pulse(self) -> None:
@@ -1716,6 +1899,7 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_amber"], outline=THEME["accent_amber_border"])
         self.title_label.config(text="Flow Inking...", fg=THEME["accent_amber"])
         self.status_label.config(text="Transcribing & typing...")
+        self._start_inking()
 
         threading.Thread(target=self._process_pipeline, args=(wav_bytes, pcm_bytes), daemon=True).start()
 
@@ -1766,6 +1950,7 @@ class YapperDesktopHUD:
             self._reset_ui_idle()
 
     def _reset_ui_idle(self) -> None:
+        self._stop_inking()
         self.cancel_btn.pack_forget()
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
@@ -1781,6 +1966,13 @@ class YapperDesktopHUD:
             self.close_settings()
         else:
             self.quit_app()
+
+    def _show_in_taskbar(self) -> None:
+        show_in_taskbar(self.root, get_asset_path("yapper.ico"))
+
+    def minimize_app(self) -> None:
+        """Minimize the HUD to the taskbar; the global hotkey keeps working."""
+        minimize_window(self.root, on_restore=self._show_in_taskbar)
 
     def quit_app(self) -> None:
         if self.recorder.is_recording:
