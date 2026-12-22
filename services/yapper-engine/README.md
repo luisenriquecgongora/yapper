@@ -203,6 +203,60 @@ Once launched, press **`Alt+Space`** anywhere in Windows (VS Code, Notion, Slack
 
 ---
 
+### ✍️ Transcript Post-Processing (`POSTPROCESS_MODE`)
+
+Speech-to-text writes down what was said, filler and false starts included. Post-processing turns
+that into text that reads as sensible sentences. A small language model does this best, but it costs
+about **1 GB of extra RAM**, so it is **off unless you opt in**.
+
+| `POSTPROCESS_MODE` | What runs | Extra RAM | Network |
+| :--- | :--- | :---: | :--- |
+| `auto` (default) | Cloud LLM when the cloud backend has a key, otherwise the rules | none locally | cloud only with a key |
+| `off` | Nothing: the raw transcript | none | none |
+| `rules` | Regex cleanup: fillers, "X, actually Y" corrections, capital letter, "?" or "." at the end | <5 MB | none |
+| `local_llm` | A small LLM through Brainito, or Ollama directly | none if another app loaded the model, else ~1-3 GB in Ollama | localhost only |
+
+Turn it on with `POSTPROCESS_MODE=local_llm`. Where the request goes:
+
+- **Brainito, when it runs** (`POSTPROCESS_LLM_PROVIDER=auto`, the default). Brainito is the local model
+  manager shared by Yapper, Emiliano and other apps. Yapper sends cleanup to its gateway
+  (`BRAINITO_URL`, default `http://127.0.0.1:11436`) and uses **the model active in Brainito**, so all
+  apps share one loaded model. The token is read from the file the Brainito app writes
+  (`%APPDATA%\com.plaatoos.brainito\api_token` on Windows) unless `BRAINITO_TOKEN` is set. While
+  Brainito runs, Yapper never calls Ollama directly: a direct call with other settings would make Ollama
+  load a second copy of the model.
+- **Ollama directly, when Brainito is not running.** Yapper then shares models itself: it uses a model
+  another app already loaded (`/api/ps`), else `POSTPROCESS_LLM_MODEL` if downloaded, else the smallest
+  downloaded model. Embedding models are skipped. `POSTPROCESS_LLM_SHARE_LOADED=false` always uses
+  `POSTPROCESS_LLM_MODEL`.
+
+```bash
+POSTPROCESS_MODE=local_llm python -m src.main     # Brainito or Ollama must be running
+ollama pull qwen2.5:1.5b                          # only without Brainito and with no model downloaded
+```
+
+- **Licenses are checked.** Before using a model, Yapper reads its license from the model server
+  (`/api/show`) and refuses research-only or non-commercial ones. On this machine that is
+  `qwen2.5-coder:3b` (Qwen Research License); `llama3.2:3b` (Llama 3.2 Community License) and
+  `qwen2.5-coder:7b` (Apache 2.0) are allowed. If Brainito's active model is refused, the rules run:
+  activate another model in Brainito. `POSTPROCESS_LLM_COMMERCIAL_ONLY=false` turns the check off.
+- **RAM is only held while you dictate**: the model lives in the Ollama process, not the engine, and
+  Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Through Brainito, `llama3.2:3b` takes
+  2.9 GB at Brainito's 8,192-token context on a 4 GB GTX 1650. Ollama reports models wherever
+  `OLLAMA_MODELS` stores them, an external drive included; if that drive is unplugged, the rules run.
+- **A cold model loads in the background.** Loading can take half a minute (31 s for `llama3.2:3b` on a
+  GTX 1650). A request that waits longer than `POSTPROCESS_LLM_TIMEOUT` (10 s) gets the rule cleanup,
+  and the engine finishes loading the model in the background so the next utterances take 1 to 2 s.
+- **It cannot make things worse**: the transcript is passed in `<transcript>` tags with an instruction
+  never to answer it. A reply is discarded for the rule cleanup when it grows too much, reuses under
+  half of the spoken words, or adds more than 2 new words (or a quarter of the reply), digits and
+  "gonna"-style forms aside. This caught a live case where a model answered "what time is the meeting
+  tomorrow" with an invented "the meeting is scheduled for 2 PM tomorrow".
+- `GET /health` reports the active mode as `postprocess`. The desktop HUD's in-process fallback reads
+  the same setting.
+
+---
+
 ## 📡 API Specification
 
 ### 1. Health Probe (`GET /health`)
@@ -212,6 +266,7 @@ Once launched, press **`Alt+Space`** anywhere in Windows (VS Code, Notion, Slack
   "status": "ok",
   "uptime_seconds": 128.45,
   "backend": "local",
+  "postprocess": "auto",
   "sample_rate": 16000,
   "memory_rss_mb": 42.18
 }
@@ -258,6 +313,16 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | `GROQ_MODEL` | `str` | `"whisper-large-v3"` | Groq Whisper model |
 | `API_BASE_URL` | `str` | `""` | Custom OpenAI-compatible URL (e.g. `http://localhost:8080/v1`) |
 | `API_KEY` | `str` | `""` | Auth key for custom OpenAI-compatible endpoint |
+| `POSTPROCESS_MODE` | `str` | `"auto"` | Text cleanup: `"auto"`, `"off"`, `"rules"`, `"local_llm"` (opt-in, ~1 GB RAM) |
+| `POSTPROCESS_LLM_PROVIDER` | `str` | `"auto"` | `"auto"` (Brainito when running, else Ollama), `"brainito"`, `"ollama"` |
+| `BRAINITO_URL` | `str` | `"http://127.0.0.1:11436"` | Brainito gateway, the shared local model manager |
+| `BRAINITO_TOKEN` | `str` | `""` | Brainito token; empty reads the Brainito app's `api_token` file |
+| `BRAINITO_TOKEN_FILE` | `str` | `""` | Path of that file, if not in the Brainito app-data folder |
+| `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Ollama (OpenAI-compatible) for `local_llm` without Brainito |
+| `POSTPROCESS_LLM_MODEL` | `str` | `"qwen2.5:1.5b"` | Model name on that server |
+| `POSTPROCESS_LLM_SHARE_LOADED` | `bool` | `true` | Reuse a model another app already loaded in Ollama instead of loading a second |
+| `POSTPROCESS_LLM_COMMERCIAL_ONLY` | `bool` | `true` | Refuse models whose license is research-only or non-commercial |
+| `POSTPROCESS_LLM_TIMEOUT` | `float` | `10.0` | Seconds before falling back to the rules |
 | `LOCAL_WHISPER_MODEL` | `str` | `"tiny.en"` | Faster-Whisper local model size |
 | `LOCAL_WHISPER_DEVICE` | `str` | `"cpu"` | CTranslate2 device (`"cpu"` or `"cuda"`) |
 | `VAD_THRESHOLD` | `float` | `0.5` | Silero VAD speech probability threshold |
@@ -282,7 +347,7 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | **Faster-Whisper Large v3** | CTranslate2 `large-v3-turbo` | 809M | **1.6 GB** | ~2.5 GB VRAM | SOTA WER; recommended with CUDA / MPS |
 | **Speech Cleaner (Regex Heuristics)**| Native Python Engine (`src/engine/formatter.py`) | N/A | **0 MB** | <5 MB RAM | Strips fillers & repairs stutter deterministic rules |
 | **Speech Cleaner (Cloud LLM)** | Groq `llama-3.1-8b` / OpenAI `gpt-4o-mini` | Remote | **0 MB** | ~0 MB | Sub-100ms conversational formatting pass |
-| **Speech Cleaner (Local SLM)** | vLLM / Ollama (`qwen2.5:0.5b` or `llama3.2:1b`) | 0.5B–1B | **400 MB–1.1 GB**| ~0.8 GB–1.5 GB | Fully offline local conversational repair |
+| **Speech Cleaner (Local SLM)** | Ollama / llama.cpp (`qwen2.5:1.5b` default, `qwen2.5:0.5b`) | 0.5B–1.5B | **400 MB–1 GB**| ~0.5 GB–1.2 GB | Opt-in with `POSTPROCESS_MODE=local_llm`; held in the LLM server, unloaded when idle |
 
 ### Container Runtime Profiles
 
