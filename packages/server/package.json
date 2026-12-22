@@ -19,7 +19,7 @@
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
     "tsup": "^9.0.0",
-    "tsx": "^4.7.2",
+    "tsx": "^4.23.16",
     "typescript": "^5.4.0"
   }
 }
