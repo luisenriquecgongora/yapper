@@ -66,6 +66,8 @@ CLEANUP_HINTS = {
 }
 SETTINGS_TABS = ("Speech", "Cleanup", "Words", "Hands-free", "Tests")
 SETTINGS_HEIGHT = EXPANDED_HEIGHT + 130
+# Ollama frees an unused model after five minutes; say so slightly early rather than promise a fast answer.
+AI_READY_SECONDS = 290
 
 
 def ink_stroke_points(steps_done: int) -> list[float]:
@@ -148,6 +150,10 @@ class YapperDesktopHUD:
         self.brainito_app = str(saved.get("brainito_app") or "")
         self.save_recordings = saved.get("save_recordings") is True
         self.samples = SampleStore()
+        self.ai_state = ""  # cleanup model: "loading", "ready", "asleep", "unavailable" or "" when not used
+        self._ai_loading_since = 0.0
+        self._ai_ready_generation = 0
+        self._idle_notice = ""
         self._samples_delete_confirm = False
         self.models_folder = str(saved.get("models_dir") or "")
         if self.models_folder:
@@ -958,7 +964,77 @@ class YapperDesktopHUD:
 
     def _idle_status(self) -> str:
         """The hint under the title; it always says so while recordings are being kept."""
+        if self._idle_notice:
+            return self._idle_notice
         return f"{DEFAULT_HOTKEY_LABEL} to record" + (" \u00b7 saving tests" if self.save_recordings else "")
+
+    # -------------------------------------------------------------------------
+    # Is the cleanup model loaded?
+    # -------------------------------------------------------------------------
+    def _show_idle_title(self) -> None:
+        text, color = "Yapper", THEME["text_primary"]
+        if self.current_cleanup == "local_llm" and self.ai_state:
+            seconds = f" {int(time.monotonic() - self._ai_loading_since)} s" if self.ai_state == "loading" else ""
+            text += f" \u00b7 AI {self.ai_state}{seconds}"
+            color = {"loading": THEME["accent_amber_border"], "ready": THEME["accent_green"]}.get(self.ai_state, color)
+        self.title_label.config(text=text, fg=color)
+
+    def _is_idle(self) -> bool:
+        return self.is_model_ready and not self.recorder.is_recording and not self._is_inking
+
+    def _set_ai_state(self, state: str) -> None:
+        self.ai_state = state
+        self._ai_ready_generation += 1
+        if state == "ready":
+            generation = self._ai_ready_generation
+            self.root.after(AI_READY_SECONDS * 1000, lambda: self._ai_fell_asleep(generation))
+        if self._is_idle():
+            self._show_idle_title()
+
+    def _ai_fell_asleep(self, generation: int) -> None:
+        if generation == self._ai_ready_generation:
+            self._set_ai_state("asleep")
+
+    def _prepare_ai(self) -> None:
+        """Load the cleanup model in the background; quick when it is loaded already."""
+        if self.current_cleanup != "local_llm" or self.ai_state == "loading":
+            return
+        if self.ai_state != "ready":
+            self._ai_loading_since = time.monotonic()
+            self._set_ai_state("loading")
+            self._ai_loading_tick()
+
+        def worker() -> None:
+            try:
+                ready = self.transcriber.prepare_cleanup()
+            except Exception as exc:
+                logger.warning("Could not prepare the cleanup model: %s", type(exc).__name__)
+                ready = False
+            self._run_on_ui(lambda: self._set_ai_state("ready" if ready else "unavailable"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _ai_loading_tick(self) -> None:
+        if self.ai_state == "loading":
+            if self._is_idle():
+                self._show_idle_title()
+            self.root.after(1000, self._ai_loading_tick)
+
+    def _note_cleanup_result(self) -> None:
+        """Say when the offline rules had to stand in for the AI model, and keep the state current."""
+        if self.current_cleanup != "local_llm":
+            return
+        cleaned_by = self.transcriber.last_details.get("cleaned_by", "")
+        if cleaned_by.startswith("rules, because") and "rejected" not in cleaned_by:
+            self._idle_notice = "Offline rules used: AI not ready"
+            self.root.after(8000, self._clear_idle_notice)
+        elif cleaned_by and not cleaned_by.startswith(("rules", "off", "engine")):
+            self._set_ai_state("ready")
+
+    def _clear_idle_notice(self) -> None:
+        self._idle_notice = ""
+        if self._is_idle():
+            self.status_label.config(text=self._idle_status())
 
     def _sync_samples(self) -> None:
         self._samples_delete_confirm = False
@@ -1211,6 +1287,8 @@ class YapperDesktopHUD:
                 self._last_shared_models = replace(self._last_shared_models, active=active)
                 self._sync_recommended(self._last_shared_models)
             self._refresh_cleanup_status()
+            self._set_ai_state("asleep")  # the newly chosen model is not loaded yet
+            self._prepare_ai()
 
         self._shared_model_job(lambda: self.transcriber.activate_shared_model(model), done)
 
@@ -2249,6 +2327,8 @@ class YapperDesktopHUD:
         self.cleanup_hint_label.config(text=CLEANUP_HINTS[self.current_cleanup])
         self._sync_memory()
         self._save_settings()
+        self._prepare_ai()
+        self._show_idle_title()
         self._refresh_cleanup_status()
 
     def _save_vocabulary(self) -> None:
@@ -2455,10 +2535,11 @@ class YapperDesktopHUD:
         self.is_model_ready = True
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
-        self.title_label.config(text="Yapper", fg=THEME["text_primary"])
+        self._show_idle_title()
         self.status_label.config(text=self._idle_status())
         if self.card_widgets:
             self._refresh_all_model_cards()
+        self._prepare_ai()
 
     # -------------------------------------------------------------------------
     # Recording Control Lifecycle
@@ -2499,6 +2580,7 @@ class YapperDesktopHUD:
         if not self.is_compact:
             self.cancel_btn.pack(side="right", before=self.text_frame, padx=(2, 4))
         self._start_recording_pulse()
+        self._prepare_ai()
 
     def _start_recording_pulse(self) -> None:
         self._pulse_state = False
@@ -2521,7 +2603,7 @@ class YapperDesktopHUD:
 
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["text_subtle"], outline="#5C4D44")
-        self.title_label.config(text="Yapper", fg=THEME["text_primary"])
+        self._show_idle_title()
         self.status_label.config(text="Cancelled")
         self.root.after(700, self._reset_ui_idle)
 
@@ -2587,6 +2669,7 @@ class YapperDesktopHUD:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_transcription_finished(self, final_text: str, duration_ms: int = 0) -> None:
+        self._note_cleanup_result()
         if final_text:
             logger.info("Transcription completed (%d characters)", len(final_text))
             self._record_history_async(final_text, duration_ms)
@@ -2601,7 +2684,7 @@ class YapperDesktopHUD:
         self.cancel_btn.pack_forget()
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
-        self.title_label.config(text="Yapper", fg=THEME["text_primary"])
+        self._show_idle_title()
         self.status_label.config(text=self._idle_status())
         if self.handsfree is not None:
             self.handsfree.resume()

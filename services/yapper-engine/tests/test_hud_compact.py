@@ -34,8 +34,11 @@ def _shared_hud(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(hud_ui, "HotkeyListener", lambda **kwargs: MagicMock())
         mp.setattr(hud_ui.YapperDesktopHUD, "_prewarm_model_pipeline", lambda self: None)
+        # Not the user's own settings: they may ask for the real cleanup model.
+        mp.setattr(hud_ui, "SETTINGS_FILE", db_file.with_name("settings.json"))
         mp.setattr(hud_ui, "HistoryStore", lambda: HudHistoryStore(db_path=db_file))
         instance = hud_ui.YapperDesktopHUD()
+        instance.transcriber.prepare_cleanup = lambda: True
         instance.transcriber.cleanup_status = lambda mode: "Offline rules"
         instance.transcriber.shared_models = lambda: SharedModels("small:1b", ["big:3b", "small:1b"], ["research:3b"])
         instance.transcriber.shared_model_download = lambda name: Download(False, 0, "")
@@ -237,6 +240,38 @@ def test_own_memory_is_readable():
     from clients.hud.hardware import own_memory_mb
 
     assert 10 < own_memory_mb() < 20_000
+
+
+def test_title_shows_whether_the_cleanup_model_is_loaded(hud, monkeypatch):
+    import threading
+
+    loaded = threading.Event()
+    monkeypatch.setattr(hud, "_save_settings", MagicMock())
+    monkeypatch.setattr(hud, "is_model_ready", True)
+    monkeypatch.setattr(hud.transcriber, "prepare_cleanup", lambda: loaded.wait(5))
+    hud.ai_state = ""
+    hud._on_cleanup_changed("Local (SyntheticBrain / Ollama)")
+    assert "AI loading 0 s" in hud.title_label.cget("text")
+    hud.start_recording()  # recording is never blocked by the loading model
+    hud.recorder.start.assert_called_once()
+    assert hud.title_label.cget("text") == "Listening..."
+    hud._reset_ui_idle()
+    loaded.set()
+    _wait_for(hud, lambda: "AI ready" in hud.title_label.cget("text"))
+    hud._ai_fell_asleep(hud._ai_ready_generation)
+    assert "AI asleep" in hud.title_label.cget("text")
+    hud._on_cleanup_changed("Offline rules")
+    assert hud.title_label.cget("text") == "Yapper"
+
+
+def test_says_when_the_rules_replaced_a_model_that_was_not_ready(hud, monkeypatch):
+    monkeypatch.setattr(hud, "current_cleanup", "local_llm")
+    monkeypatch.setattr(hud.transcriber, "last_details", {"cleaned_by": "rules, because small:1b was too slow"})
+    hud._on_transcription_finished("")
+    assert hud.status_label.cget("text") == "Offline rules used: AI not ready"
+    hud._clear_idle_notice()
+    hud._reset_ui_idle()
+    assert "to record" in hud.status_label.cget("text")
 
 
 def test_ink_stroke_is_written_left_to_right_below_the_orb():

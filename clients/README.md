@@ -184,6 +184,9 @@ There are two kinds of models, stored in different places:
   suggests others that fit this computer (marked untested unless we tried them), and can start a download there. Closing Yapper frees the model's
   memory unless another app used it in the last 10 minutes. If Yapper cannot find the SyntheticBrain app, it asks once where it is.
 
+The title shows the cleanup model when cleanup is Local: **AI loading**, **AI ready** or **AI asleep** (freed after
+five idle minutes). You can record at any time; a text finished before the model is ready uses the offline rules.
+
 ## Testing with your own voice
 
 With **Settings > Tests > Save my recordings for testing** on, each dictation is kept as a `.wav` file with a

@@ -157,6 +157,8 @@ def test_hud_cleanup_selection_persists_with_other_preferences(monkeypatch, tmp_
     hud.brainito_app = ""
     hud.cleanup_hint_label = MagicMock()
     hud._sync_memory = MagicMock()
+    hud._prepare_ai = MagicMock()
+    hud._show_idle_title = MagicMock()
     hud._refresh_cleanup_status = MagicMock()
     hud._on_cleanup_changed("Local (SyntheticBrain / Ollama)")
     saved = json.loads((tmp_path / "settings.json").read_text())
