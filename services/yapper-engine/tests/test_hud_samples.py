@@ -91,3 +91,32 @@ def test_report_scores_against_the_correction(evaluate, tmp_path, monkeypatch):
     report = (tmp_path / "report.md").read_text(encoding="utf-8")
     assert "| base.en | 0% | 1 of 1 |" in report
     assert "| as typed at the time | 50% | 0 of 1 |" in report
+
+
+def test_history_entry_and_recording_share_their_time_and_are_deleted_together(tmp_path):
+    hud = make_hud(tmp_path, enabled=True)
+    finished = []
+    hud._run_on_ui = lambda fn: fn()
+    hud._on_transcription_finished = lambda *args: finished.append(args)
+    hud._refresh_history_after_dictation = hud._refresh_history_view = MagicMock()
+    hud._process_pipeline(wav(), b"pcm")
+    [(text, _duration, created_at_ms)] = finished
+    assert hud.samples.load(created_at_ms)["typed"] == text == "Hello."
+    assert hud.samples.load(created_at_ms + 1) is None
+
+    hud._expanded_history_ids = set()
+    hud.history_store = MagicMock()
+    hud._delete_history_entry(7, created_at_ms)
+    hud.history_store.delete.assert_called_once_with(7)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_correction_keeps_the_original_and_cancel_changes_nothing(tmp_path):
+    hud = make_hud(tmp_path, enabled=True)
+    hud._refresh_history_view = MagicMock()
+    hud.samples.save(wav(), {"typed": "tasting light"}, 1_700_000_000_123)
+    hud._finish_correcting(1_700_000_000_123, None)
+    assert hud.samples.load(1_700_000_000_123)["correct_text"] == ""
+    hud._finish_correcting(1_700_000_000_123, " testing\nlive \n")
+    saved = hud.samples.load(1_700_000_000_123)
+    assert (saved["typed"], saved["correct_text"]) == ("tasting light", "testing live")

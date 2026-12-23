@@ -43,7 +43,7 @@ from .hardware import get_system_specs, own_memory_mb
 from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility, models_dir, use_models_dir
-from .samples import MAX_SAMPLES, SampleStore
+from .samples import MAX_SAMPLES, SampleStore, play, stop_playing
 from .transcriber import TranscriptionClient
 from .handsfree import HandsFreeListener
 from .window import minimize_window, show_in_taskbar
@@ -150,6 +150,8 @@ class YapperDesktopHUD:
         self.brainito_app = str(saved.get("brainito_app") or "")
         self.save_recordings = saved.get("save_recordings") is True
         self.samples = SampleStore()
+        self._correcting_ms: Optional[int] = None  # history entry whose text is being corrected
+        self._playing_ms: Optional[int] = None
         self.ai_state = ""  # cleanup model: "loading", "ready", "asleep", "unavailable" or "" when not used
         self._ai_loading_since = 0.0
         self._ai_ready_generation = 0
@@ -933,7 +935,8 @@ class YapperDesktopHUD:
 
     def _build_tests_page(self, page: tk.Frame) -> None:
         """Opt-in recordings of real dictations, to compare models on the user's own voice."""
-        self._hint(page, "Save real dictations to find out which models work best with your voice.")
+        self._hint(page, "Save real dictations to find out which models work best with your voice. "
+                         "Play and correct them in the history.")
         self.save_recordings_var = tk.BooleanVar(value=self.save_recordings)
         tk.Checkbutton(
             page, text="Save my recordings for testing", variable=self.save_recordings_var,
@@ -1074,7 +1077,7 @@ class YapperDesktopHUD:
         self.samples.delete_all()
         self._sync_samples()
 
-    def _keep_sample(self, wav_bytes: bytes, typed: str, duration_ms: int) -> None:
+    def _keep_sample(self, wav_bytes: bytes, typed: str, duration_ms: int, created_at_ms: int) -> None:
         """Called on the transcription thread; a full disk must not lose the dictated text."""
         try:
             self.samples.save(wav_bytes, {
@@ -1086,7 +1089,8 @@ class YapperDesktopHUD:
                 "cleanup": self.current_cleanup,
                 "vocabulary": self.current_vocabulary,
                 "duration_ms": duration_ms,
-            })
+            }, created_at_ms)
+            self._run_on_ui(self._refresh_history_after_dictation)  # show Play and Correct
         except OSError as exc:
             logger.warning("Could not save the test recording: %s", exc)
 
@@ -1786,10 +1790,12 @@ class YapperDesktopHUD:
         except Exception as exc:
             logger.warning("Failed to copy history entry: %s", exc)
 
-    def _delete_history_entry(self, entry_id: int) -> None:
+    def _delete_history_entry(self, entry_id: int, created_at_ms: Optional[int] = None) -> None:
         self._expanded_history_ids.discard(entry_id)
         try:
             self.history_store.delete(entry_id)
+            if created_at_ms is not None:
+                self.samples.delete(created_at_ms)
         except Exception as exc:
             logger.warning("Failed to delete history entry %s: %s", entry_id, exc)
         self._refresh_history_view()
@@ -2011,9 +2017,12 @@ class YapperDesktopHUD:
         )
         card.pack(fill="x", pady=2, padx=(0, 3))
 
-        is_long = len(entry.text) > HISTORY_PREVIEW_LIMIT
+        sample = self.samples.load(entry.created_at_ms)
+        corrected = (sample or {}).get("correct_text") or ""
+        shown = corrected or entry.text
+        is_long = len(shown) > HISTORY_PREVIEW_LIMIT
         is_expanded = entry.id in self._expanded_history_ids
-        preview = entry.text if (not is_long or is_expanded) else f"{entry.text[:HISTORY_PREVIEW_LIMIT - 3].rstrip()}..."
+        preview = shown if (not is_long or is_expanded) else f"{shown[:HISTORY_PREVIEW_LIMIT - 3].rstrip()}..."
         text_lbl = tk.Label(
             card,
             text=preview,
@@ -2034,7 +2043,9 @@ class YapperDesktopHUD:
         meta_parts = [rel_time]
         if entry.model:
             meta_parts.append(entry.model)
-        if entry.language:
+        if corrected:
+            meta_parts = [rel_time, "corrected"]  # the model is in the details; the buttons need the room
+        elif entry.language and sample is None:
             meta_parts.append(entry.language)
 
         meta_lbl = tk.Label(
@@ -2057,7 +2068,7 @@ class YapperDesktopHUD:
             padx=3,
         )
         del_btn.pack(side="right")
-        del_btn.bind("<Button-1>", lambda e, eid=entry.id: self._delete_history_entry(eid))
+        del_btn.bind("<Button-1>", lambda e: self._delete_history_entry(entry.id, entry.created_at_ms))
         bind_hover(del_btn, THEME["bg_banner"], THEME["bg_banner"], THEME["text_subtle"], THEME["accent_red"])
 
         copy_btn = tk.Label(
@@ -2070,11 +2081,14 @@ class YapperDesktopHUD:
             padx=4,
         )
         copy_btn.pack(side="right", padx=(0, 2))
-        copy_btn.bind("<Button-1>", lambda e, txt=entry.text, lbl=copy_btn: self._copy_history_entry(txt, lbl))
+        copy_btn.bind("<Button-1>", lambda e, txt=shown, lbl=copy_btn: self._copy_history_entry(txt, lbl))
         bind_hover(copy_btn, THEME["bg_banner"], THEME["bg_banner"], THEME["text_muted"], THEME["accent_red"])
 
         scroll_widgets = [card, text_lbl, meta_row, meta_lbl, del_btn, copy_btn]
-        if is_long:
+        if sample is not None:
+            correct_btn = self._card_button(meta_row, "Correct", lambda: self._start_correcting(entry.created_at_ms))
+            scroll_widgets.append(correct_btn)
+        if is_long or sample is not None:
             toggle_btn = tk.Label(
                 meta_row,
                 text="Less" if is_expanded else "More",
@@ -2088,11 +2102,109 @@ class YapperDesktopHUD:
             toggle_btn.bind("<Button-1>", lambda e, eid=entry.id: self._toggle_history_entry_expand(eid))
             bind_hover(toggle_btn, THEME["bg_banner"], THEME["bg_banner"], THEME["text_subtle"], THEME["accent_red"])
             scroll_widgets.append(toggle_btn)
+        if sample is not None:
+            playing = self._playing_ms == entry.created_at_ms
+            play_btn = self._card_button(
+                meta_row, "Stop" if playing else "Play", lambda: self._toggle_playing(entry.created_at_ms))
+            scroll_widgets.append(play_btn)
+            if is_expanded:
+                scroll_widgets += self._show_sample_details(card, entry, sample, corrected)
+            if self._correcting_ms == entry.created_at_ms:
+                self._build_correction_editor(card, entry.created_at_ms, shown)
 
-        text_lbl.bind("<Button-1>", lambda e, txt=entry.text, lbl=copy_btn: self._copy_history_entry(txt, lbl))
-        card.bind("<Button-1>", lambda e, txt=entry.text, lbl=copy_btn: self._copy_history_entry(txt, lbl))
+        text_lbl.bind("<Button-1>", lambda e, txt=shown, lbl=copy_btn: self._copy_history_entry(txt, lbl))
+        card.bind("<Button-1>", lambda e, txt=shown, lbl=copy_btn: self._copy_history_entry(txt, lbl))
         for w in scroll_widgets:
             w.bind("<MouseWheel>", self._on_history_mousewheel)
+
+    def _card_button(self, row: tk.Frame, text: str, command: Callable[[], None]) -> tk.Label:
+        button = tk.Label(
+            row, text=text, font=("Segoe UI", 7, "bold"), fg=THEME["text_muted"], bg=THEME["bg_banner"],
+            cursor="hand2", padx=4,
+        )
+        button.pack(side="right", padx=(0, 2))
+        button.bind("<Button-1>", lambda e: command())
+        bind_hover(button, THEME["bg_banner"], THEME["bg_banner"], THEME["text_muted"], THEME["accent_red"])
+        return button
+
+    def _show_sample_details(
+        self, card: tk.Frame, entry: HistoryEntry, sample: Dict[str, Any], corrected: str
+    ) -> list[tk.Widget]:
+        """Under an opened card: each step from the voice to the typed text, to see where a mistake began."""
+        by = f" by {sample['speech_model']}" if sample.get("speech_model") else ""
+        lines = [f"Heard{by}: {sample.get('heard') or '(not recorded)'}"]
+        if corrected:
+            lines.append(f"Typed: {entry.text}")
+        if sample.get("cleaned_by"):
+            lines.append(f"Cleaned by: {sample['cleaned_by']}")
+        label = tk.Label(
+            card, text="\n".join(lines), font=("Segoe UI", 7), fg=THEME["text_muted"], bg=THEME["bg_banner"],
+            anchor="w", justify="left", wraplength=280,
+        )
+        label.pack(fill="x", pady=(3, 0))
+        return [label]
+
+    def _build_correction_editor(self, card: tk.Frame, created_at_ms: int, text: str) -> None:
+        editor = tk.Text(card, height=4, width=10, wrap="word", font=("Segoe UI", 8), relief="solid", bd=1, undo=True)
+        editor.insert("1.0", text)
+        editor.pack(fill="x", pady=(4, 2))
+        row = tk.Frame(card, bg=THEME["bg_banner"])
+        row.pack(fill="x")
+
+        def save(_event=None) -> str:
+            self._finish_correcting(created_at_ms, editor.get("1.0", "end"))
+            return "break"
+
+        def cancel(_event=None) -> str:
+            self._finish_correcting(created_at_ms, None)
+            return "break"  # Escape would otherwise close the drawer
+
+        self._small_button(row, "Save", save).pack(side="right")
+        self._small_button(row, "Cancel", cancel).pack(side="right", padx=6)
+        tk.Label(
+            row, text="Write what you really said", font=("Segoe UI", 7), fg=THEME["text_muted"], bg=THEME["bg_banner"],
+        ).pack(side="left")
+        editor.bind("<Control-Return>", save)
+        editor.bind("<Escape>", cancel)
+        editor.focus_force()
+
+    def _start_correcting(self, created_at_ms: int) -> None:
+        self._correcting_ms = created_at_ms
+        self._refresh_history_view(reset_scroll=False)
+
+    def _finish_correcting(self, created_at_ms: int, text: Optional[str]) -> None:
+        self._correcting_ms = None
+        if text is not None and text.strip():
+            try:
+                self.samples.set_correct_text(self.samples.path_for(created_at_ms), " ".join(text.split()))
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not save the correction: %s", exc)
+        self._refresh_history_view(reset_scroll=False)
+
+    def _toggle_playing(self, created_at_ms: int) -> None:
+        try:
+            if self._playing_ms == created_at_ms:
+                self._playing_ms = None
+                stop_playing()
+            else:
+                seconds = play(self.samples.path_for(created_at_ms).with_suffix(".wav"))
+                self._playing_ms = created_at_ms
+                self.root.after(int(seconds * 1000) + 200, lambda: self._playing_ended(created_at_ms))
+        except Exception as exc:  # no speaker, or the file is gone
+            self._playing_ms = None
+            logger.warning("Could not play the recording: %s", exc)
+        if self._correcting_ms is None:  # redrawing would lose a half-written correction
+            self._refresh_history_view(reset_scroll=False)
+
+    def _playing_ended(self, created_at_ms: int) -> None:
+        if self._playing_ms == created_at_ms:
+            self._playing_ms = None
+            if self.is_history_open and self._correcting_ms is None:
+                self._refresh_history_view(reset_scroll=False)
+
+    def _refresh_history_after_dictation(self) -> None:
+        if self.is_history_open and self._correcting_ms is None:
+            self._refresh_history_view()
 
     # -------------------------------------------------------------------------
     # Drag Handling
@@ -2298,6 +2410,7 @@ class YapperDesktopHUD:
         if not self.is_history_open:
             return
         self.is_history_open = False
+        self._correcting_ms = None
         self._reset_history_clear_confirm()
         self._draw_history_icon(THEME["text_subtle"], THEME["bg_card"])
         self.drawer_divider.pack_forget()
@@ -2640,14 +2753,15 @@ class YapperDesktopHUD:
                 use_context=self.use_context,
             )
             duration_ms = int((time.perf_counter() - t0) * 1000)
-            self._run_on_ui(lambda: self._on_transcription_finished(final_text, duration_ms))
+            created_at_ms = time.time_ns() // 1_000_000  # ties the history entry to its recording
+            self._run_on_ui(lambda: self._on_transcription_finished(final_text, duration_ms, created_at_ms))
             if self.save_recordings:
-                self._keep_sample(wav_bytes, final_text, duration_ms)
+                self._keep_sample(wav_bytes, final_text, duration_ms, created_at_ms)
         except Exception as exc:
             logger.error("Processing pipeline error: %s", exc, exc_info=True)
             self._run_on_ui(self._reset_ui_idle)
 
-    def _record_history_async(self, text: str, duration_ms: int) -> None:
+    def _record_history_async(self, text: str, duration_ms: int, created_at_ms: Optional[int] = None) -> None:
         """Persist finalized utterance into local SQLite on a background thread."""
         language = self.current_language
         model = self.current_model
@@ -2660,19 +2774,21 @@ class YapperDesktopHUD:
                     model=model,
                     backend="hud",
                     duration_ms=duration_ms,
+                    created_at_ms=created_at_ms,
                 )
-                if self.is_history_open:
-                    self._run_on_ui(self._refresh_history_view)
+                self._run_on_ui(self._refresh_history_after_dictation)
             except Exception as exc:
                 logger.warning("Failed to record history entry: %s", exc)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_transcription_finished(self, final_text: str, duration_ms: int = 0) -> None:
+    def _on_transcription_finished(
+        self, final_text: str, duration_ms: int = 0, created_at_ms: Optional[int] = None
+    ) -> None:
         self._note_cleanup_result()
         if final_text:
             logger.info("Transcription completed (%d characters)", len(final_text))
-            self._record_history_async(final_text, duration_ms)
+            self._record_history_async(final_text, duration_ms, created_at_ms)
             self.title_label.config(text="Pasting...", fg=THEME["text_primary"])
             self.injector.inject_text(final_text, root_window=self.root, on_complete=self._reset_ui_idle)
         else:

@@ -274,6 +274,49 @@ def test_says_when_the_rules_replaced_a_model_that_was_not_ready(hud, monkeypatc
     assert "to record" in hud.status_label.cget("text")
 
 
+def test_history_card_with_a_recording_can_be_played_and_corrected(hud, monkeypatch, tmp_path):
+    import clients.hud.ui as hud_ui
+    from clients.hud.samples import SampleStore
+
+    monkeypatch.setattr(hud, "samples", SampleStore(tmp_path))
+    monkeypatch.setattr(hud_ui, "play", lambda path: 60.0)
+    monkeypatch.setattr(hud_ui, "stop_playing", lambda: None)
+    entry = hud.history_store.add("I am tasting light", created_at_ms=4_000_000_000_000)
+    hud.history_store.add("No recording here", created_at_ms=3_999_999_999_000)
+    hud.samples.save(b"wav", {"typed": entry.text, "heard": "i am tasting light"}, entry.created_at_ms)
+
+    def texts(widget):
+        found = [widget.cget("text")] if "text" in widget.keys() else []
+        return found + [t for child in widget.winfo_children() for t in texts(child)]
+
+    def find(widget, kind):
+        return [w for c in widget.winfo_children() for w in ([c] if c.winfo_class() == kind else find(c, kind))]
+
+    def card(index=0):
+        return hud.history_list_frame.winfo_children()[index]
+
+    hud.open_history()
+    hud.root.update()
+    row = [w.cget("text") for w in sorted(find(card(), "Label"), key=lambda w: w.winfo_rootx()) if w.winfo_ismapped()]
+    assert [t for t in row if t in ("Play", "More", "Correct", "Copy")] == ["Play", "More", "Correct", "Copy"]
+    assert not {"Play", "Correct"} & set(texts(card(1)))
+
+    hud._toggle_playing(entry.created_at_ms)
+    assert "Stop" in texts(card())
+    hud._toggle_playing(entry.created_at_ms)
+
+    hud._start_correcting(entry.created_at_ms)
+    [editor] = find(card(), "Text")
+    editor.delete("1.0", "end")
+    editor.insert("1.0", "I am testing live")
+    hud._refresh_history_after_dictation()  # a new dictation must not throw the correction away
+    assert editor.winfo_exists()
+    hud._finish_correcting(entry.created_at_ms, editor.get("1.0", "end"))
+    hud._toggle_history_entry_expand(entry.id)
+    shown = " ".join(texts(card()))
+    assert "I am testing live" in shown and "Typed: I am tasting light" in shown and "Heard: i am" in shown
+
+
 def test_ink_stroke_is_written_left_to_right_below_the_orb():
     from clients.hud.config import INK_STROKE_STEPS, ORB_INK_HEIGHT, ORB_SIZE
     from clients.hud.ui import ink_stroke_points

@@ -190,8 +190,10 @@ five idle minutes). You can record at any time; a text finished before the model
 ## Testing with your own voice
 
 With **Settings > Tests > Save my recordings for testing** on, each dictation is kept as a `.wav` file with a
-description next to it: what was heard, what was typed, and which models did it. Correct the last text in the
-same tab when it is wrong. Recordings stay in `~/.cache/yapper/test-recordings` (at most 100) until you delete them.
+description next to it: what was heard, what was typed, and which models did it. In the history, such an
+entry has **Play** and **Correct**, and **More** shows what was heard and what cleaned it. Recordings stay in
+`~/.cache/yapper/test-recordings` (at most 500). Deleting a history entry deletes its recording; clearing the whole
+history does not: use **Delete all** on the Tests tab.
 
 ```bash
 services/yapper-engine/.venv/Scripts/python scripts/eval_recordings.py --reference small.en --cleanup rules,qwen2.5:1.5b
