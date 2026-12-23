@@ -125,7 +125,7 @@ flowchart TD
     hints["Vocabulary + recent words<br/>context.py (opt-in)"] -.-> asr
     out -.-> speaker["Speaker label<br/>diarization.py (opt-in)"]
     asr -.-> backends["Backend, from INFERENCE_BACKEND:<br/>local Faster-Whisper · OpenAI · Groq · custom"]
-    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, via Synthetic Brain or Ollama)"]
+    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, via SyntheticBrain or Ollama)"]
     guard -->|no, or LLM unreachable| rules["Rule cleanup<br/>(regex, offline)"]
     guard -->|yes| out["📝 transcript JSON<br/>back over the WebSocket"]
     rules --> out
@@ -160,19 +160,19 @@ LLM reply that answers or rewrites what was said, so the rules are the floor, ne
 
 ### Which local model cleans the text (`POSTPROCESS_MODE=local_llm`)
 
-Several local apps use language models on this machine. **Synthetic Brain** is the model manager they share:
+Several local apps use language models on this machine. **SyntheticBrain** is the model manager they share:
 a gateway in front of Ollama that decides which model is loaded. Yapper goes through it so that only
 one model sits in memory, and refuses a model whose license forbids commercial use
 (`src/engine/local_llm.py`).
 
 ```mermaid
 flowchart TD
-    req["Cleanup request<br/>formatter.py"] --> up{"Synthetic Brain running?<br/>GET /health"}
-    up -->|yes| active["Synthetic Brain's active model<br/>GET /api/status, cached 30 s"]
+    req["Cleanup request<br/>formatter.py"] --> up{"SyntheticBrain running?<br/>GET /health"}
+    up -->|yes| active["SyntheticBrain's active model<br/>GET /api/status, cached 30 s"]
     up -->|no| ps["Ollama directly:<br/>model already in memory (/api/ps),<br/>else configured or smallest downloaded"]
     active --> lic{"License allows<br/>commercial use?<br/>/api/show"}
     ps --> lic
-    lic -->|yes| llm["LLM cleanup<br/>through Synthetic Brain or Ollama"]
+    lic -->|yes| llm["LLM cleanup<br/>through SyntheticBrain or Ollama"]
     lic -->|no| rules["Rule cleanup"]
     active -.->|no answer or no token| rules
     llm --> guard{"Reply passes<br/>the guard?"}
@@ -191,8 +191,8 @@ flowchart TD
     class out output
 ```
 
-Legend: blue = Yapper engine code, yellow = decisions, grey = Synthetic Brain or Ollama (outside this repo),
-green = result. While Synthetic Brain runs, Ollama is never called directly: a direct call with other
+Legend: blue = Yapper engine code, yellow = decisions, grey = SyntheticBrain or Ollama (outside this repo),
+green = result. While SyntheticBrain runs, Ollama is never called directly: a direct call with other
 settings would load a second copy of the model.
 
 ## How models are downloaded
@@ -245,7 +245,7 @@ always committed together (`publish-model` skill).
 
 The HUD saves a cleanup choice alongside its model and language. **Automatic** sends no choice, so the
 server that answers decides: the engine's `POSTPROCESS_MODE`, or the cloud gateway on port 8089, **Off** preserves raw wording, **Offline rules** uses
-local text rules, and **Local (Synthetic Brain / Ollama)** opts into local model cleanup. These
+local text rules, and **Local (SyntheticBrain / Ollama)** opts into local model cleanup. These
 choices control cleanup only; the speech-to-text backend has its own privacy settings.
 
 The HUD passes `postprocess` on each HTTP request and applies the same choice to its in-process
@@ -258,10 +258,9 @@ Opening Settings or changing Cleanup probes `/api/cleanup-status` on a worker th
 shows provider/model availability, not a guarantee that the next cleanup will succeed. Probes do
 not send transcript text or load a model. Unavailable or rejected local models fall back to rules.
 
-Synthetic Brain is the current display name. The locally available gateway still reports
-`brainito` and uses `com.plaatoos.brainito` for app data. Yapper therefore preserves its existing
-`BRAINITO_*` configuration, token discovery and wire identifiers. `POSTPROCESS_LLM_PROVIDER` accepts
-both `synthetic_brain` and the legacy `brainito` alias.
+SyntheticBrain was called Brainito before. Its gateway still reports `brainito` and uses
+`com.plaatoos.brainito` for app data, so those identifiers stay in the code. Settings are named
+`SYNTHETICBRAIN_*`; the old `BRAINITO_*` names and the `brainito` provider value keep working.
 
 ```mermaid
 flowchart LR
@@ -269,7 +268,7 @@ flowchart LR
     request --> supported{"Engine supports mode?"}
     supported -->|yes| modes["Reusable formatter per mode"]
     supported -->|no / unreachable| local["HUD in-process formatter per mode"]
-    modes --> provider["Synthetic Brain / Ollama<br/>when Local is selected"]
+    modes --> provider["SyntheticBrain / Ollama<br/>when Local is selected"]
     local --> provider
     provider --> guard{"Output accepted?"}
     guard -->|yes| text["Cleaned text"]
