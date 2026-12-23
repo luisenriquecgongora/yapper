@@ -167,6 +167,15 @@ class Settings(BaseSettings):
         description="Optional local filesystem path to silero_vad.onnx model",
     )
 
+    # Optional wake word and speaker labels (requirements-voice.txt; models are never downloaded)
+    WAKEWORD_MODEL_PATH: str = Field(default="", description="Local OpenWakeWord ONNX wake-phrase model")
+    WAKEWORD_MELSPEC_PATH: str = Field(default="", description="Local OpenWakeWord melspectrogram.onnx")
+    WAKEWORD_EMBEDDING_PATH: str = Field(default="", description="Local OpenWakeWord embedding_model.onnx")
+    WAKEWORD_THRESHOLD: float = Field(default=0.5, gt=0.0, le=1.0)
+    DIARIZATION_MODEL_PATH: str = Field(default="", description="Local sherpa-onnx speaker embedding model")
+    DIARIZATION_THRESHOLD: float = Field(default=0.6, gt=0.0, le=1.0)
+    DIARIZATION_MAX_SPEAKERS: int = Field(default=8, ge=1, le=32)
+
     # Security & CORS
     CORS_ORIGINS: List[str] = Field(
         default=[],
