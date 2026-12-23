@@ -40,12 +40,19 @@ from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility
 from .transcriber import TranscriptionClient
+from .handsfree import HandsFreeListener
 from .window import minimize_window, show_in_taskbar
 
 logger = logging.getLogger("yapper.hud.ui")
 
 HISTORY_SEARCH_PLACEHOLDER = "Search what you said..."
 HISTORY_PREVIEW_LIMIT = 96
+CLEANUP_MODES = {
+    "Automatic": "auto",
+    "Off": "off",
+    "Offline rules": "rules",
+    "Local (Synthetic Brain / Ollama)": "local_llm",
+}
 
 
 def ink_stroke_points(steps_done: int) -> list[float]:
@@ -118,6 +125,13 @@ class YapperDesktopHUD:
         saved = self._load_settings()
         self.current_model = saved.get("model", "tiny.en")
         self.current_language = saved.get("language", "en")
+        self.current_cleanup = saved.get("cleanup", "auto")
+        if self.current_cleanup not in CLEANUP_MODES.values():
+            self.current_cleanup = "auto"
+        self._cleanup_probe_generation = 0
+        self.current_vocabulary = str(saved.get("vocabulary", ""))[:512]
+        self.use_context = bool(saved.get("use_context", False))
+        self.handsfree: Optional[HandsFreeListener] = None
         self.is_settings_open = False
         self.is_history_open = False
         self.is_compact = False
@@ -235,6 +249,9 @@ class YapperDesktopHUD:
                 json.dump({
                     "model": self.current_model,
                     "language": self.current_language,
+                    "cleanup": self.current_cleanup,
+                    "vocabulary": self.current_vocabulary,
+                    "use_context": self.use_context,
                 }, f, indent=2)
         except Exception as e:
             logger.warning("Could not save HUD settings: %s", e)
@@ -625,13 +642,62 @@ class YapperDesktopHUD:
         )
         self.lang_menu.pack(side="right", fill="x", expand=True)
 
+        cleanup_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        cleanup_frame.pack(fill="x", pady=(0, 4))
+        tk.Label(
+            cleanup_frame, text="Cleanup:", font=("Segoe UI", 8),
+            fg=THEME["text_secondary"], bg=THEME["bg_card"],
+        ).pack(side="left")
+        self.cleanup_var = tk.StringVar(value=next(
+            label for label, mode in CLEANUP_MODES.items() if mode == self.current_cleanup
+        ))
+        cleanup_menu = tk.OptionMenu(
+            cleanup_frame, self.cleanup_var, *CLEANUP_MODES,
+            command=self._on_cleanup_changed,
+        )
+        cleanup_menu.config(
+            font=("Segoe UI", 8), bg=THEME["bg_card"], fg=THEME["text_primary"],
+            highlightthickness=0,
+        )
+        cleanup_menu.pack(side="right")
+        self.cleanup_status_label = tk.Label(
+            self.settings_drawer, text="", font=("Segoe UI", 7),
+            fg=THEME["text_secondary"], bg=THEME["bg_card"],
+            anchor="w", wraplength=310,
+        )
+        self.cleanup_status_label.pack(fill="x", pady=(0, 6))
+
+        tk.Label(
+            self.settings_drawer, text="Custom vocabulary (names, terms):", font=("Segoe UI", 8),
+            fg=THEME["text_secondary"], bg=THEME["bg_card"], anchor="w",
+        ).pack(fill="x")
+        self.vocabulary_var = tk.StringVar(value=self.current_vocabulary)
+        vocabulary_entry = tk.Entry(self.settings_drawer, textvariable=self.vocabulary_var, font=("Segoe UI", 8))
+        vocabulary_entry.pack(fill="x", pady=(0, 4))
+        vocabulary_entry.bind("<FocusOut>", lambda event: self._save_vocabulary())
+        vocabulary_entry.bind("<Return>", lambda event: self._save_vocabulary())
+        self.context_var = tk.BooleanVar(value=self.use_context)
+        tk.Checkbutton(
+            self.settings_drawer, text="Remember recent words until reset", variable=self.context_var,
+            command=self._on_context_changed, font=("Segoe UI", 8), bg=THEME["bg_card"],
+        ).pack(anchor="w")
+        tk.Button(
+            self.settings_drawer, text="Reset conversation context", command=self.transcriber.reset_context,
+            font=("Segoe UI", 8), bg=THEME["bg_card"],
+        ).pack(anchor="w")
+        self.handsfree_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            self.settings_drawer, text="Hands-free microphone (local wake word)", variable=self.handsfree_var,
+            command=self._toggle_handsfree, font=("Segoe UI", 8), bg=THEME["bg_card"],
+        ).pack(anchor="w", pady=(2, 4))
+
         # 5. Footer Row with Privacy note, Flush History & Done button
         footer_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
         footer_frame.pack(fill="x")
 
         tk.Label(
             footer_frame,
-            text="🔒 100% On-Device",
+            text="Local or cloud processing",
             font=("Segoe UI", 7, "italic"),
             fg=THEME["text_subtle"],
             bg=THEME["bg_card"],
@@ -1620,13 +1686,15 @@ class YapperDesktopHUD:
         self.drawer_divider.pack(fill="x", side="top")
         self.settings_drawer.pack(fill="both", expand=True, side="top")
         cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
-        self.root.geometry(f"{PILL_WIDTH}x{EXPANDED_HEIGHT}+{cur_x}+{cur_y}")
+        self.root.geometry(f"{PILL_WIDTH}x{min(EXPANDED_HEIGHT + 200, self.root.winfo_screenheight() - 40)}+{cur_x}+{cur_y}")
         self._refresh_all_model_cards()
         self._sync_settings_flush_button()
+        self._refresh_cleanup_status()
 
     def close_settings(self) -> None:
         if not self.is_settings_open:
             return
+        self._save_vocabulary()
         self.is_settings_open = False
         self._reset_settings_flush_confirm()
         self.settings_btn.config(fg=THEME["text_subtle"], bg=THEME["bg_card"])
@@ -1684,6 +1752,81 @@ class YapperDesktopHUD:
         self.current_language = target_lang
         self._save_settings()
         logger.info("Spoken language changed to: %s", target_lang)
+
+    def _on_cleanup_changed(self, selected_label: str) -> None:
+        self.current_cleanup = CLEANUP_MODES[selected_label]
+        self._save_settings()
+        self._refresh_cleanup_status()
+
+    def _save_vocabulary(self) -> None:
+        value = self.vocabulary_var.get()[:512]
+        self.vocabulary_var.set(value)
+        if value != self.current_vocabulary:
+            self.current_vocabulary = value
+            self.transcriber.reset_context()
+            self._save_settings()
+
+    def _on_context_changed(self) -> None:
+        self.use_context = bool(self.context_var.get())
+        self.transcriber.reset_context()
+        self._save_settings()
+
+    def _toggle_handsfree(self) -> None:
+        if self.handsfree is not None:
+            self.handsfree.stop()
+            self.handsfree = None
+        if not self.handsfree_var.get():
+            self._reset_ui_idle()
+            return
+        if self.recorder.is_recording or self._is_inking:
+            self.handsfree_var.set(False)
+            self.status_label.config(text="Finish the current recording first")
+            return
+        self._save_vocabulary()
+
+        def state_changed(text: str) -> None:
+            def update() -> None:
+                if self.handsfree is listener:
+                    self.status_label.config(text=text)
+                    if "unavailable" in text:
+                        self.handsfree_var.set(False)
+                        self.handsfree = None
+            self._run_on_ui(update)
+
+        listener = HandsFreeListener(
+            lambda wav, pcm: self._run_on_ui(lambda: self._on_handsfree_utterance(wav, pcm)), state_changed,
+        )
+        self.handsfree = listener
+        self.status_label.config(text="Starting local wake-word listener...")
+        listener.start()
+
+    def _on_handsfree_utterance(self, wav: bytes, pcm: bytes) -> None:
+        if self.handsfree is None or self.recorder.is_recording or self._is_inking:
+            return
+        self.title_label.config(text="Flow Inking...", fg=THEME["accent_amber"])
+        self.status_label.config(text="Hands-free: transcribing")
+        self._start_inking()
+        threading.Thread(target=self._process_pipeline, args=(wav, pcm), daemon=True).start()
+
+    def _refresh_cleanup_status(self) -> None:
+        self._cleanup_probe_generation += 1
+        generation = self._cleanup_probe_generation
+        mode = self.current_cleanup
+        self.cleanup_status_label.config(text="Checking cleanup provider...")
+
+        def worker() -> None:
+            try:
+                label = self.transcriber.cleanup_status(mode)
+            except Exception:
+                label = "Cleanup status unavailable"
+
+            def update() -> None:
+                if generation == self._cleanup_probe_generation:
+                    self.cleanup_status_label.config(text=label)
+
+            self._run_on_ui(update)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # -------------------------------------------------------------------------
     # Model Loading & Switching
@@ -1839,6 +1982,11 @@ class YapperDesktopHUD:
     def start_recording(self) -> None:
         if self.recorder.is_recording:
             return
+        if self._is_inking:
+            return
+        if self.handsfree is not None:
+            self.handsfree_var.set(False)
+            self._toggle_handsfree()
         if self.is_settings_open:
             self.close_settings()
         if self.is_history_open:
@@ -1911,6 +2059,9 @@ class YapperDesktopHUD:
                 pcm_bytes=pcm_bytes,
                 language=self.current_language,
                 model=self.current_model,
+                postprocess=self.current_cleanup,
+                vocabulary=self.current_vocabulary,
+                use_context=self.use_context,
             )
             duration_ms = int((time.perf_counter() - t0) * 1000)
             self._run_on_ui(lambda: self._on_transcription_finished(final_text, duration_ms))
@@ -1941,7 +2092,7 @@ class YapperDesktopHUD:
 
     def _on_transcription_finished(self, final_text: str, duration_ms: int = 0) -> None:
         if final_text:
-            logger.info("Transcribed text: %s", final_text)
+            logger.info("Transcription completed (%d characters)", len(final_text))
             self._record_history_async(final_text, duration_ms)
             self.title_label.config(text="Pasting...", fg=THEME["text_primary"])
             self.injector.inject_text(final_text, root_window=self.root, on_complete=self._reset_ui_idle)
@@ -1956,6 +2107,9 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
         self.title_label.config(text="Yapper", fg=THEME["text_primary"])
         self.status_label.config(text=f"{DEFAULT_HOTKEY_LABEL} to record")
+        if self.handsfree is not None:
+            self.handsfree.resume()
+            self.status_label.config(text="Waiting for wake word")
 
     def _on_escape_pressed(self, event=None) -> None:
         if self.recorder.is_recording:
@@ -1975,6 +2129,10 @@ class YapperDesktopHUD:
         minimize_window(self.root, on_restore=self._show_in_taskbar)
 
     def quit_app(self) -> None:
+        if self.handsfree is not None:
+            self.handsfree.stop()
+        self.transcriber.reset_context()
+        self.transcriber.close()
         if self.recorder.is_recording:
             self.recorder.cancel()
         self.hotkey_listener.stop()
