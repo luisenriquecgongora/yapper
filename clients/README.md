@@ -159,3 +159,23 @@ Example:
 set YAPPER_ENGINE_URL=http://localhost:8000
 python clients/desktop_hud.py
 ```
+
+## Settings tabs
+
+Click the gear icon on the pill:
+
+| Tab | What you set there |
+| :--- | :--- |
+| **Speech** | Whisper model, spoken language, and the folder speech models are downloaded to |
+| **Cleanup** | How the text is tidied before typing, and a button that opens Brainito |
+| **Words** | Names and terms Yapper should spell correctly, and recent words as context |
+| **Hands-free** | Wake-word dictation, and what is still missing to use it |
+
+There are two kinds of models, stored in different places:
+
+- **Speech models (Whisper)** turn your voice into text. Yapper downloads them to the folder on the Speech tab
+  (default `~/.cache/yapper/models`, or `YAPPER_CACHE_DIR`). After changing the folder, new downloads go there;
+  models already in the default folder stay where they are and keep working. A separately running engine
+  server uses its own `YAPPER_CACHE_DIR`.
+- **Cleanup models** rewrite the text and are used only when cleanup is set to Local. Brainito (Synthetic Brain)
+  downloads and stores them. If Yapper cannot find the Brainito app, it asks once where it is.
