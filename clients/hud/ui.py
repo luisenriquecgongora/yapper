@@ -818,12 +818,32 @@ class YapperDesktopHUD:
             font=("Segoe UI", 8), bg=THEME["bg_card"], fg=THEME["text_primary"], highlightthickness=0, state="disabled",
         )
         self.shared_model_menu.pack(side="right")
+        self._build_recommended_model(box)
         self._small_button(box, "Open SyntheticBrain", self._open_brainito).pack(anchor="w")
         self.brainito_label = tk.Label(
             box, text="", font=("Segoe UI", 7), fg=THEME["text_secondary"], bg=THEME["bg_banner"],
             anchor="w", justify="left", wraplength=290,
         )
         self.brainito_label.pack(fill="x", pady=(4, 0))
+
+    def _build_recommended_model(self, box: tk.Frame) -> None:
+        from src.engine.shared_models import RECOMMENDED  # the engine path was added by the models helpers
+
+        self.recommended = RECOMMENDED
+        self._recommended_action: Optional[Callable[[], None]] = None
+        row = tk.Frame(box, bg=THEME["bg_banner"])
+        row.pack(fill="x")
+        tk.Label(
+            row, text=f"Recommended: {RECOMMENDED.name} ({RECOMMENDED.size})", font=("Segoe UI", 8, "bold"),
+            fg=THEME["text_primary"], bg=THEME["bg_banner"], anchor="w",
+        ).pack(side="left")
+        self.recommended_btn = self._small_button(row, "...", self._on_recommended_clicked)
+        self.recommended_btn.pack(side="right")
+        tk.Label(
+            box, text=f"{RECOMMENDED.note} AI can change what you said; Offline rules are safer for important text.",
+            font=("Segoe UI", 7), fg=THEME["text_muted"], bg=THEME["bg_banner"],
+            anchor="w", justify="left", wraplength=290,
+        ).pack(fill="x", pady=(2, 6))
 
     def _build_words_page(self, page: tk.Frame) -> None:
         """Hints that help recognition: custom vocabulary and recent words."""
@@ -931,6 +951,7 @@ class YapperDesktopHUD:
                     return
                 if error:
                     self.shared_model_var.set("not available")
+                    self._set_recommended("...", None)
                     self.brainito_label.config(text=error)
                 else:
                     done(result)
@@ -948,12 +969,71 @@ class YapperDesktopHUD:
         menu.delete(0, "end")
         for name in models.usable:
             menu.add_command(label=name, command=lambda n=name: self._activate_shared_model(n))
+        self._sync_recommended(models)
         self.shared_model_var.set(models.active or "none")
         self.shared_model_menu.config(state="normal" if models.usable else "disabled")
         note = "" if models.usable else "No usable model is installed. Download one in SyntheticBrain."
         if models.blocked:
             note = (note + " Not offered, no commercial use allowed: " + ", ".join(models.blocked) + ".").strip()
         self.brainito_label.config(text=note)
+
+    def _set_recommended(self, text: str, action: Optional[Callable[[], None]]) -> None:
+        self._recommended_action = action
+        self.recommended_btn.config(text=text, cursor="hand2" if action else "arrow")
+
+    def _on_recommended_clicked(self) -> None:
+        if self._recommended_action is not None:
+            self._recommended_action()
+
+    def _offer_recommended_use(self, active: str) -> None:
+        name = self.recommended.name
+        if active == name:
+            self._set_recommended("In use", None)
+        else:
+            self._set_recommended("Use it", lambda: self._activate_shared_model(name))
+
+    def _sync_recommended(self, models: Any) -> None:
+        if self.recommended.name in models.usable:
+            self._offer_recommended_use(models.active)
+        elif self.recommended.name in models.blocked:
+            self._set_recommended("Not allowed", None)
+        else:
+            self._set_recommended("Download", self._download_recommended)
+            self._follow_download(self.transcriber.shared_model_download)  # it may have been started earlier
+
+    def _download_recommended(self) -> None:
+        self._set_recommended("Starting...", None)
+        self._follow_download(self.transcriber.download_shared_model)
+
+    def _follow_download(self, request: Callable[[str], Any]) -> None:
+        """Show a download that runs in SyntheticBrain, asking again every two seconds until it ends."""
+        self._download_generation = generation = getattr(self, "_download_generation", 0) + 1
+
+        def worker() -> None:
+            try:
+                state, problem = request(self.recommended.name), ""
+            except Exception as exc:
+                logger.warning("Model download status failed: %s", exc)
+                state, problem = None, "Could not follow the download. Look in SyntheticBrain."
+
+            def update() -> None:
+                if generation != self._download_generation:
+                    return
+                was_running = self.recommended_btn.cget("text") != "Download"
+                if state is not None and state.active:
+                    self._set_recommended(f"{state.percent}%", None)
+                    self.brainito_label.config(text="SyntheticBrain is downloading the model.")
+                    if self.is_settings_open:
+                        self.root.after(2000, lambda: self._follow_download(self.transcriber.shared_model_download))
+                elif problem or state.error:
+                    self._set_recommended("Download", self._download_recommended)
+                    self.brainito_label.config(text=problem or f"The download failed: {state.error}"[:160])
+                elif was_running:
+                    self._refresh_shared_models()
+
+            self._run_on_ui(update)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _activate_shared_model(self, model: str) -> None:
         self.shared_model_var.set(model)
@@ -963,6 +1043,8 @@ class YapperDesktopHUD:
             self.shared_model_var.set(active)
             self.shared_model_menu.config(state="normal")
             self.brainito_label.config(text=f"{active} is now active in SyntheticBrain.")
+            if self.recommended_btn.cget("text") in ("In use", "Use it"):
+                self._offer_recommended_use(active)
             self._refresh_cleanup_status()
 
         self._shared_model_job(lambda: self.transcriber.activate_shared_model(model), done)

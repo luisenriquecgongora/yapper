@@ -204,6 +204,18 @@ class TranscriptionClient:
 
         return self._run_on_loop(activate_shared_model(model), timeout=45.0)
 
+    def download_shared_model(self, model: str) -> Any:
+        """Start a download in SyntheticBrain; call from a worker thread. Raises SharedModelsError."""
+        from src.engine.shared_models import download_shared_model
+
+        return self._run_on_loop(download_shared_model(model), timeout=45.0)
+
+    def shared_model_download(self, model: str) -> Any:
+        """Progress of a download in SyntheticBrain; call from a worker thread. Raises SharedModelsError."""
+        from src.engine.shared_models import download_progress
+
+        return self._run_on_loop(download_progress(model), timeout=45.0)
+
     def release_models(self) -> None:
         """On closing: free the cleanup model unless another app uses it. Never raises or takes long."""
         try:

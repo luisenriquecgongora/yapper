@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.engine.shared_models import SharedModels  # noqa: E402
+from src.engine.shared_models import RECOMMENDED, Download, SharedModels  # noqa: E402
 from clients.hud.history import HistoryStore as HudHistoryStore  # noqa: E402
 
 
@@ -38,6 +38,7 @@ def _shared_hud(tmp_path_factory):
         instance = hud_ui.YapperDesktopHUD()
         instance.transcriber.cleanup_status = lambda mode: "Offline rules"
         instance.transcriber.shared_models = lambda: SharedModels("small:1b", ["big:3b", "small:1b"], ["research:3b"])
+        instance.transcriber.shared_model_download = lambda name: Download(False, 0, "")
     instance.root.update()  # map the window so generated clicks are delivered
     try:
         yield instance
@@ -159,6 +160,36 @@ def test_choosing_a_cleanup_model_switches_it_in_syntheticbrain(hud, monkeypatch
     _wait_for(hud, lambda: "now active" in hud.brainito_label.cget("text"))
     assert activated == ["big:3b"]
     assert hud.shared_model_var.get() == "big:3b"
+
+
+def test_recommended_model_is_downloaded_then_offered_for_use(hud, monkeypatch):
+    installed = ["small:1b"]
+    steps = iter([Download(True, 40, ""), Download(False, 100, "")])
+
+    def progress(name):
+        state = next(steps)
+        if not state.active:
+            installed.append(name)
+        return state
+
+    started = []
+    monkeypatch.setattr(hud.transcriber, "shared_models", lambda: SharedModels("small:1b", list(installed), []))
+    monkeypatch.setattr(
+        hud.transcriber, "download_shared_model", lambda n: started.append(n) or Download(True, 0, ""), raising=False)
+    monkeypatch.setattr(hud.transcriber, "activate_shared_model", lambda m: m, raising=False)
+    monkeypatch.setattr(hud.root, "after", lambda ms, fn=None, *a, _after=hud.root.after: _after(min(ms, 20), fn, *a))
+    hud.open_settings()
+    hud.show_settings_tab("Cleanup")
+    _wait_for(hud, lambda: hud.recommended_btn.cget("text") == "Download")
+    _wait_for(hud, lambda: hud._gui_queue.empty())
+
+    monkeypatch.setattr(hud.transcriber, "shared_model_download", progress)
+    hud._on_recommended_clicked()
+    _wait_for(hud, lambda: hud.recommended_btn.cget("text") == "Use it")
+    assert started == [RECOMMENDED.name]
+    hud._on_recommended_clicked()
+    _wait_for(hud, lambda: hud.recommended_btn.cget("text") == "In use")
+    assert hud.shared_model_var.get() == RECOMMENDED.name
 
 
 def test_ink_stroke_is_written_left_to_right_below_the_orb():
