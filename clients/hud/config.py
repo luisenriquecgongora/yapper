@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 # Shown in the settings. The release build refuses to package a different version.
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 
 # Audio capture specifications
 SAMPLE_RATE = 16000
