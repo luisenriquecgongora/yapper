@@ -154,7 +154,7 @@ def build_release(version: str = "1.0.0") -> Path:
                 "latest_url": "https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev/yapper/latest/Yapper-windows-x64.zip",
             }
         },
-        "changelog": f"Release v{version}: Tactile voice orb record button, live hotkey telemetry, and zero duplicate HUD text.",
+        "changelog": f"Release v{version}: Tabbed settings, optional AI cleanup with SyntheticBrain, custom vocabulary, and history you can play and correct.",
     }
 
     manifest_path = DIST_DIR / "version.json"

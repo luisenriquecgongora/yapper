@@ -62,3 +62,12 @@ def test_macos_archive_carries_engine_and_installable_requirements(monkeypatch, 
         assert "set -e" in launcher
         assert "import sounddevice, pynput, requests, numpy, faster_whisper, openai" in launcher
         assert "-r clients/requirements.txt -r services/yapper-engine/requirements.txt" in launcher
+
+
+def test_hud_requirements_allow_the_python_of_the_release_build():
+    """numpy 2.5 dropped Python 3.11, so a higher minimum makes the release and Macs with 3.11 fail to install."""
+    workflow = (ROOT / ".github" / "workflows" / "release-desktop.yml").read_text(encoding="utf-8")
+    requirements = (ROOT / "clients" / "requirements.txt").read_text(encoding="utf-8")
+    minimum = next(line for line in requirements.splitlines() if line.startswith("numpy>=")).split(">=")[1]
+    if "python-version: '3.11'" in workflow:
+        assert tuple(int(part) for part in minimum.split(".")[:2]) < (2, 5)
