@@ -24,17 +24,21 @@ def test_windows_bundle_includes_engine_and_local_inference(monkeypatch, tmp_pat
 
     def compile_stub(command, **kwargs):
         captured.extend(command)
-        (tmp_path / "Yapper.exe").write_bytes(b"mock executable")
+        (tmp_path / "Yapper" / "_internal").mkdir(parents=True)
+        (tmp_path / "Yapper" / "Yapper.exe").write_bytes(b"mock executable")
+        (tmp_path / "Yapper" / "_internal" / "python311.dll").write_bytes(b"mock library")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(subprocess, "run", compile_stub)
     archive = builder.build_release("1.0.4")
     assert captured[captured.index("--paths") + 1] == str(ROOT / "services" / "yapper-engine")
+    assert "--onedir" in captured and "--onefile" not in captured  # one file unpacks on every launch
     assert "src.engine.cleanup" in captured
     collections = [captured[i + 1] for i, flag in enumerate(captured) if flag == "--collect-all"]
     assert {"faster_whisper", "ctranslate2"} <= set(collections)
     with zipfile.ZipFile(archive) as release:
-        assert release.read("Yapper.exe") == b"mock executable"
+        assert release.read("Yapper/Yapper.exe") == b"mock executable"
+        assert release.read("Yapper/_internal/python311.dll") == b"mock library"
 
 
 def test_macos_archive_carries_engine_and_installable_requirements(monkeypatch, tmp_path):

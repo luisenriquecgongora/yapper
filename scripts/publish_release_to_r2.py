@@ -76,8 +76,6 @@ def publish_release(version: str = "1.0.0", prefix: str = "yapper", max_keep: in
             "Missing R2 credentials! Please set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY."
         )
 
-    # The raw Yapper.exe is already inside the zip; it goes to GitHub Releases only,
-    # to keep the shared bucket inside the R2 free tier.
     zip_file = DIST_DIR / f"Yapper-v{version}-windows-x64.zip"
     manifest_file = DIST_DIR / "version.json"
 

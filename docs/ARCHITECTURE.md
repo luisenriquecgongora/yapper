@@ -320,7 +320,8 @@ Legend: red = personal audio, yellow = decisions, blue = Yapper code, green = re
 
 ### Desktop release packaging
 
-Windows freezes the engine's Python imports into the executable alongside the HUD, including
+Windows ships a `Yapper` folder (a single-file executable would unpack itself on every launch, which took
+over a minute). It freezes the engine's Python imports alongside the HUD, including
 Faster-Whisper assets and CTranslate2 native libraries. The macOS source bundle includes both
 requirements files; its launcher installs missing HUD and engine dependencies before starting.
 This keeps local cleanup available when there is no separate engine server or source checkout. The optional
@@ -330,7 +331,7 @@ wake-word and speaker packages (`requirements-voice.txt`) are not bundled.
 flowchart LR
     source["HUD + engine source"] --> windows["PyInstaller<br/>engine import path + inference assets"]
     source --> mac["macOS source archive<br/>HUD + engine requirements"]
-    windows --> exe["Windows executable"]
+    windows --> exe["Windows app folder (zip)"]
     mac --> launcher["Launcher installs missing dependencies"]
     launcher --> hud["HUD with local cleanup"]
     exe --> hud
