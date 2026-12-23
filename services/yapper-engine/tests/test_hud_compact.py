@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.engine.shared_models import RECOMMENDED, Download, SharedModels  # noqa: E402
+from src.engine.shared_models import RECOMMENDED, Download, Recommendation, SharedModels  # noqa: E402
 from clients.hud.history import HistoryStore as HudHistoryStore  # noqa: E402
 
 
@@ -190,6 +190,29 @@ def test_recommended_model_is_downloaded_then_offered_for_use(hud, monkeypatch):
     hud._on_recommended_clicked()
     _wait_for(hud, lambda: hud.recommended_btn.cget("text") == "In use")
     assert hud.shared_model_var.get() == RECOMMENDED.name
+
+
+def test_other_compatible_models_can_be_chosen_and_are_marked_untested(hud, monkeypatch):
+    other = Recommendation("phi4-mini", "2.5 GB", "Should run well.", tested=False)
+    models = SharedModels("small:1b", ["small:1b", "phi4-mini"], [], (RECOMMENDED, other))
+    activated = []
+    monkeypatch.setattr(hud.transcriber, "shared_models", lambda: models)
+    monkeypatch.setattr(hud.transcriber, "activate_shared_model", lambda m: activated.append(m) or m, raising=False)
+    hud.open_settings()
+    hud.show_settings_tab("Cleanup")
+    menu = hud.suggestion_menu["menu"]
+    _wait_for(hud, lambda: menu.index("end") == 1)
+    assert menu.entrycget(1, "label") == "phi4-mini (2.5 GB) - untested"
+    menu.invoke(1)
+    assert hud.recommended_btn.cget("text") == "Use it"
+    hud.root.update()
+    assert hud.recommended_btn.winfo_width() >= hud.recommended_btn.winfo_reqwidth()
+    assert "Should run well" in hud.suggestion_note.cget("text")
+    hud._on_recommended_clicked()
+    _wait_for(hud, lambda: hud.recommended_btn.cget("text") == "In use")
+    assert activated == ["phi4-mini"]
+    menu.invoke(0)
+    assert hud.recommended_btn.cget("text") == "Download"
 
 
 def test_ink_stroke_is_written_left_to_right_below_the_orb():

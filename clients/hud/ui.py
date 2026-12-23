@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog
 from typing import Any, Callable, Dict, Optional
@@ -829,21 +830,53 @@ class YapperDesktopHUD:
     def _build_recommended_model(self, box: tk.Frame) -> None:
         from src.engine.shared_models import RECOMMENDED  # the engine path was added by the models helpers
 
-        self.recommended = RECOMMENDED
+        self.recommended = RECOMMENDED  # the suggestion shown in the row; the menu can change it
+        self._last_shared_models: Any = None
         self._recommended_action: Optional[Callable[[], None]] = None
         row = tk.Frame(box, bg=THEME["bg_banner"])
         row.pack(fill="x")
         tk.Label(
-            row, text=f"Recommended: {RECOMMENDED.name} ({RECOMMENDED.size})", font=("Segoe UI", 8, "bold"),
-            fg=THEME["text_primary"], bg=THEME["bg_banner"], anchor="w",
+            row, text="Suggested:", font=("Segoe UI", 8), fg=THEME["text_secondary"], bg=THEME["bg_banner"],
         ).pack(side="left")
+        self.suggestion_var = tk.StringVar(value=RECOMMENDED.name)
+        self.suggestion_menu = tk.OptionMenu(row, self.suggestion_var, self.suggestion_var.get())
+        self.suggestion_menu.config(
+            font=("Segoe UI", 8), bg=THEME["bg_card"], fg=THEME["text_primary"], highlightthickness=0,
+        )
+        self.suggestion_menu.pack(side="left", padx=(4, 0))
         self.recommended_btn = self._small_button(row, "...", self._on_recommended_clicked)
         self.recommended_btn.pack(side="right")
-        tk.Label(
-            box, text=f"{RECOMMENDED.note} AI can change what you said; Offline rules are safer for important text.",
-            font=("Segoe UI", 7), fg=THEME["text_muted"], bg=THEME["bg_banner"],
+        self.suggestion_note = tk.Label(
+            box, text="", font=("Segoe UI", 7), fg=THEME["text_muted"], bg=THEME["bg_banner"],
             anchor="w", justify="left", wraplength=290,
-        ).pack(fill="x", pady=(2, 6))
+        )
+        self.suggestion_note.pack(fill="x", pady=(2, 6))
+        self._show_suggestion(RECOMMENDED)
+
+    @staticmethod
+    def _suggestion_label(suggestion: Any) -> str:
+        return f"{suggestion.name} ({suggestion.size})" + ("" if suggestion.tested else " - untested")
+
+    def _show_suggestion(self, suggestion: Any) -> None:
+        self.recommended = suggestion
+        self.suggestion_var.set(suggestion.name)  # short, so the button always fits
+        self.suggestion_note.config(
+            text=f"{suggestion.note} AI can change what you said; Offline rules are safer for important text.",
+        )
+        if self._last_shared_models is not None:
+            self._sync_recommended(self._last_shared_models)
+
+    def _fill_suggestions(self, models: Any) -> None:
+        self._last_shared_models = models
+        menu = self.suggestion_menu["menu"]
+        menu.delete(0, "end")
+        for suggestion in models.suggestions:
+            menu.add_command(
+                label=self._suggestion_label(suggestion), command=lambda s=suggestion: self._show_suggestion(s),
+            )
+        names = [suggestion.name for suggestion in models.suggestions]
+        current = names.index(self.recommended.name) if self.recommended.name in names else 0
+        self._show_suggestion(models.suggestions[current])
 
     def _build_words_page(self, page: tk.Frame) -> None:
         """Hints that help recognition: custom vocabulary and recent words."""
@@ -969,7 +1002,7 @@ class YapperDesktopHUD:
         menu.delete(0, "end")
         for name in models.usable:
             menu.add_command(label=name, command=lambda n=name: self._activate_shared_model(n))
-        self._sync_recommended(models)
+        self._fill_suggestions(models)
         self.shared_model_var.set(models.active or "none")
         self.shared_model_menu.config(state="normal" if models.usable else "disabled")
         note = "" if models.usable else "No usable model is installed. Download one in SyntheticBrain."
@@ -1008,10 +1041,11 @@ class YapperDesktopHUD:
     def _follow_download(self, request: Callable[[str], Any]) -> None:
         """Show a download that runs in SyntheticBrain, asking again every two seconds until it ends."""
         self._download_generation = generation = getattr(self, "_download_generation", 0) + 1
+        name = self.recommended.name
 
         def worker() -> None:
             try:
-                state, problem = request(self.recommended.name), ""
+                state, problem = request(name), ""
             except Exception as exc:
                 logger.warning("Model download status failed: %s", exc)
                 state, problem = None, "Could not follow the download. Look in SyntheticBrain."
@@ -1043,8 +1077,9 @@ class YapperDesktopHUD:
             self.shared_model_var.set(active)
             self.shared_model_menu.config(state="normal")
             self.brainito_label.config(text=f"{active} is now active in SyntheticBrain.")
-            if self.recommended_btn.cget("text") in ("In use", "Use it"):
-                self._offer_recommended_use(active)
+            if self._last_shared_models is not None:
+                self._last_shared_models = replace(self._last_shared_models, active=active)
+                self._sync_recommended(self._last_shared_models)
             self._refresh_cleanup_status()
 
         self._shared_model_job(lambda: self.transcriber.activate_shared_model(model), done)

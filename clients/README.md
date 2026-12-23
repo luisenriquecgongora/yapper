@@ -179,6 +179,6 @@ There are two kinds of models, stored in different places:
   server uses its own `YAPPER_CACHE_DIR`.
 - **Cleanup models** rewrite the text and are used only when cleanup is set to Local. SyntheticBrain
   downloads and stores them, and owns the active model: choosing one on the Cleanup tab switches it in
-  SyntheticBrain, for every app that uses its active model. The tab recommends one model and can start its
-  download there. Closing Yapper frees the model's
+  SyntheticBrain, for every app that uses its active model. The tab recommends one model, also
+  suggests others that fit this computer (marked untested unless we tried them), and can start a download there. Closing Yapper frees the model's
   memory unless another app used it in the last 10 minutes. If Yapper cannot find the SyntheticBrain app, it asks once where it is.
