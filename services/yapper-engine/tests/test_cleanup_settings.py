@@ -166,7 +166,7 @@ def test_hud_cleanup_selection_persists_with_other_preferences(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["brainito", "synthetic_brain"])
+@pytest.mark.parametrize("provider", ["brainito", "syntheticbrain"])
 async def test_provider_alias_preserves_gateway_routing(monkeypatch, provider):
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_PROVIDER", provider)
     monkeypatch.setattr(local_llm, "brainito_token", lambda: "test-token")
@@ -182,7 +182,7 @@ async def test_provider_alias_preserves_gateway_routing(monkeypatch, provider):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["brainito", "synthetic_brain"])
+@pytest.mark.parametrize("provider", ["brainito", "syntheticbrain"])
 async def test_explicit_gateway_alias_never_bypasses_unavailable_gateway(monkeypatch, provider):
     monkeypatch.setattr(settings, "POSTPROCESS_LLM_PROVIDER", provider)
     monkeypatch.setattr(local_llm, "brainito_token", lambda: "")
@@ -220,3 +220,12 @@ def test_cleanup_status_endpoint_validates_mode(client, monkeypatch):
     assert client.get("/api/cleanup-status?mode=rules").json()["label"] == "Offline rules"
     assert client.get("/api/cleanup-status?mode=invalid").status_code == 422
     probe.assert_awaited_once_with("rules")
+
+
+def test_settings_accept_the_new_and_the_old_names(monkeypatch):
+    from src.config import Settings
+
+    monkeypatch.setenv("BRAINITO_URL", "http://old:1")
+    assert Settings(_env_file=None).BRAINITO_URL == "http://old:1"
+    monkeypatch.setenv("SYNTHETICBRAIN_URL", "http://new:1")
+    assert Settings(_env_file=None).BRAINITO_URL == "http://new:1"

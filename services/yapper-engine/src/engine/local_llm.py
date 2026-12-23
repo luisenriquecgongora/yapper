@@ -188,7 +188,7 @@ async def _brainito_running(base_url: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=1.0) as http:
             response = await http.get(f"{base_url}/health")
-            return response.status_code == 200 and response.json().get("service") == "brainito"
+            return response.status_code == 200 and response.json().get("service") in ("brainito", "syntheticbrain")
     except (httpx.HTTPError, ValueError):
         return False
 
@@ -217,7 +217,7 @@ async def _brainito_active_model(base_url: str, token: str) -> Optional[str]:
 async def resolve_local_target() -> Optional[LocalLLMTarget]:
     """Where to send a local cleanup request, or None to use the rule cleanup.
 
-    POSTPROCESS_LLM_PROVIDER: 'brainito' uses only SyntheticBrain, 'ollama' only Ollama directly, and 'auto'
+    POSTPROCESS_LLM_PROVIDER: 'syntheticbrain' (or 'brainito') uses only SyntheticBrain, 'ollama' only Ollama directly, and 'auto'
     uses SyntheticBrain when it is running and Ollama otherwise. SyntheticBrain decides the model; Yapper only
     refuses it when its license forbids commercial use, and then falls back to the rules rather than
     loading a different model behind SyntheticBrain's back. While SyntheticBrain runs, Ollama is never called
@@ -225,7 +225,7 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
     copy of the model.
     """
     provider = settings.POSTPROCESS_LLM_PROVIDER
-    if provider in ("auto", "brainito", "synthetic_brain"):
+    if provider in ("auto", "brainito", "syntheticbrain"):
         base_url = settings.BRAINITO_URL.rstrip("/")
         token = brainito_token()
         running = await _brainito_running(base_url)
@@ -233,7 +233,7 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
         if running and not model:
             logger.warning(
                 "SyntheticBrain is running but did not name its active model%s; using the rule cleanup.",
-                "" if token else " (no token: set BRAINITO_TOKEN or BRAINITO_TOKEN_FILE)",
+                "" if token else " (no token: set SYNTHETICBRAIN_TOKEN or SYNTHETICBRAIN_TOKEN_FILE)",
             )
             return None
         if model:
@@ -246,7 +246,7 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
                 )
                 return None
             return LocalLLMTarget("brainito", f"{base_url}/v1", token, model)
-        if provider in ("brainito", "synthetic_brain"):
+        if provider in ("brainito", "syntheticbrain"):
             return None
     model = await pick_local_model(settings.POSTPROCESS_LLM_MODEL)
     if model is None:

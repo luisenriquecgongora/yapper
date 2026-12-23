@@ -5,7 +5,7 @@ OpenAI, Groq, or any OpenAI-compatible API (Together, Fireworks, vLLM, Ollama).
 """
 
 from typing import List, Literal, Optional
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -85,22 +85,25 @@ class Settings(BaseSettings):
             "'rules' (offline regex only), 'local_llm' (opt-in local LLM server; needs ~1 GB extra RAM)"
         ),
     )
-    POSTPROCESS_LLM_PROVIDER: Literal["auto", "synthetic_brain", "brainito", "ollama"] = Field(
+    POSTPROCESS_LLM_PROVIDER: Literal["auto", "syntheticbrain", "brainito", "ollama"] = Field(
         default="auto",
         description=(
             "Local LLM for 'local_llm': 'auto' (SyntheticBrain when its gateway runs, else Ollama), "
-            "'synthetic_brain' (legacy alias: 'brainito') or 'ollama' (only POSTPROCESS_LLM_URL)"
+            "'syntheticbrain' (legacy alias: 'brainito') or 'ollama' (only POSTPROCESS_LLM_URL)"
         ),
     )
     BRAINITO_URL: str = Field(
+        validation_alias=AliasChoices("SYNTHETICBRAIN_URL", "BRAINITO_URL"),
         default="http://127.0.0.1:11436",
         description="SyntheticBrain gateway, the local model manager shared by Yapper, Emiliano and other apps",
     )
     BRAINITO_TOKEN: str = Field(
+        validation_alias=AliasChoices("SYNTHETICBRAIN_TOKEN", "BRAINITO_TOKEN"),
         default="",
         description="SyntheticBrain gateway token; empty reads the token file the SyntheticBrain app writes",
     )
     BRAINITO_TOKEN_FILE: str = Field(
+        validation_alias=AliasChoices("SYNTHETICBRAIN_TOKEN_FILE", "BRAINITO_TOKEN_FILE"),
         default="",
         description="Path of SyntheticBrain's api_token file; empty uses the SyntheticBrain app-data folder",
     )
