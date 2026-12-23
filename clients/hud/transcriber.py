@@ -184,6 +184,37 @@ class TranscriptionClient:
             future.cancel()
             return "Cleanup status unavailable"
 
+    def _run_on_loop(self, coroutine: Any, timeout: float) -> Any:
+        future = asyncio.run_coroutine_threadsafe(coroutine, self._ensure_local_loop())
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+    def shared_models(self) -> Any:
+        """Cleanup models installed in SyntheticBrain; call from a worker thread. Raises SharedModelsError."""
+        from src.engine.shared_models import list_shared_models
+
+        return self._run_on_loop(list_shared_models(), timeout=75.0)
+
+    def activate_shared_model(self, model: str) -> str:
+        """Switch SyntheticBrain's active model; call from a worker thread. Raises SharedModelsError."""
+        from src.engine.shared_models import activate_shared_model
+
+        return self._run_on_loop(activate_shared_model(model), timeout=45.0)
+
+    def release_models(self) -> None:
+        """On closing: free the cleanup model unless another app uses it. Never raises or takes long."""
+        try:
+            from src.engine.shared_models import release_if_unused
+
+            released = self._run_on_loop(release_if_unused(), timeout=5.0)
+            if released:
+                logger.info("Freed cleanup model %s", released)
+        except Exception as exc:
+            logger.info("Cleanup model left loaded: %s", type(exc).__name__)
+
     def _transcribe_via_local_engine(
         self, pcm_bytes: bytes, language: str, model_id: str, postprocess: Optional[str] = None,
         vocabulary: str = "", context: str = "",

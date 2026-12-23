@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.engine.shared_models import SharedModels  # noqa: E402
 from clients.hud.history import HistoryStore as HudHistoryStore  # noqa: E402
 
 
@@ -36,6 +37,7 @@ def _shared_hud(tmp_path_factory):
         mp.setattr(hud_ui, "HistoryStore", lambda: HudHistoryStore(db_path=db_file))
         instance = hud_ui.YapperDesktopHUD()
         instance.transcriber.cleanup_status = lambda mode: "Offline rules"
+        instance.transcriber.shared_models = lambda: SharedModels("small:1b", ["big:3b", "small:1b"], ["research:3b"])
     instance.root.update()  # map the window so generated clicks are delivered
     try:
         yield instance
@@ -130,6 +132,33 @@ def test_cleanup_controls_fit_settings_drawer(hud, monkeypatch):
             assert widget.winfo_rooty() + widget.winfo_height() <= bottom, (name, widget)
     assert hud.current_cleanup == "local_llm"
     hud._save_settings.assert_called_once()
+
+
+def _wait_for(hud, condition):
+    import time
+
+    deadline = time.monotonic() + 5
+    while not condition() and time.monotonic() < deadline:
+        hud.root.update()
+        time.sleep(0.02)
+    assert condition()
+
+
+def test_choosing_a_cleanup_model_switches_it_in_syntheticbrain(hud, monkeypatch):
+    activated = []
+    monkeypatch.setattr(hud.transcriber, "activate_shared_model", lambda m: activated.append(m) or m, raising=False)
+    hud.open_settings()
+    hud.show_settings_tab("Cleanup")
+    _wait_for(hud, lambda: hud.shared_model_menu.cget("state") == "normal")
+    menu = hud.shared_model_menu["menu"]
+    assert hud.shared_model_var.get() == "small:1b"
+    assert [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)] == ["big:3b", "small:1b"]
+    assert "research:3b" in hud.brainito_label.cget("text")
+
+    menu.invoke(0)
+    _wait_for(hud, lambda: "now active" in hud.brainito_label.cget("text"))
+    assert activated == ["big:3b"]
+    assert hud.shared_model_var.get() == "big:3b"
 
 
 def test_ink_stroke_is_written_left_to_right_below_the_orb():

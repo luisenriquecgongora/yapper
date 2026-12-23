@@ -291,6 +291,27 @@ Legend: purple = user configuration, blue = Yapper code, yellow = decisions, gre
 local providers, green = output. Blast radius: HUD and optional HTTP cleanup; existing WebSocket
 configuration and speech model selection stay compatible.
 
+### One active cleanup model, owned by SyntheticBrain
+
+Yapper stores no cleanup model of its own. The Cleanup tab lists what SyntheticBrain has installed and, on a
+choice, asks its gateway to make that model active (`src/engine/shared_models.py`), so SyntheticBrain stays the
+single source of truth. The HUD calls the gateway directly; the engine has no HTTP route for it, because a web
+page must not be able to switch a model for every app.
+
+```mermaid
+flowchart LR
+    tab["HUD Cleanup tab"] -->|"GET /api/models"| brain["SyntheticBrain gateway<br/>installed models + active model"]
+    tab -->|"POST /api/models/activate"| brain
+    brain -->|"active model"| yapper["Yapper cleanup"]
+    brain -->|"active model"| others["Other apps that use<br/>the active model"]
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
+    class tab,yapper ours
+    class brain,others external
+```
+
+Legend: blue = Yapper, grey = outside this repository.
+
 ### Hands-free dictation in the HUD
 
 `clients/hud/handsfree.py` runs the engine's wake-word gate and speech detector inside the HUD, on its own

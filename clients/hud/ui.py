@@ -605,6 +605,8 @@ class YapperDesktopHUD:
             self.settings_tab_btns[other].config(bg=THEME["bg_banner"], fg=THEME["text_muted"])
         self.settings_pages[name].pack(fill="both", expand=True)
         self.settings_tab_btns[name].config(bg=THEME["text_primary"], fg=THEME["bg_card"])
+        if name == "Cleanup":
+            self._refresh_shared_models()
         if name == "Hands-free":
             self._refresh_handsfree_setup()
 
@@ -799,11 +801,23 @@ class YapperDesktopHUD:
             fg=THEME["text_primary"], bg=THEME["bg_banner"], anchor="w",
         ).pack(fill="x")
         tk.Label(
-            box, text="They are managed in SyntheticBrain, not here: download them and pick the active "
-            "one there. Yapper uses whichever is active when cleanup is set to Local.",
+            box, text="Used when cleanup is set to Local. The list and the active model belong to SyntheticBrain: "
+            "a change here changes it there, for every app that uses its active model.",
             font=("Segoe UI", 8), fg=THEME["text_muted"], bg=THEME["bg_banner"],
             anchor="w", justify="left", wraplength=290,
         ).pack(fill="x", pady=(2, 6))
+        model_row = tk.Frame(box, bg=THEME["bg_banner"])
+        model_row.pack(fill="x", pady=(0, 6))
+        tk.Label(
+            model_row, text="Active model:", font=("Segoe UI", 8),
+            fg=THEME["text_secondary"], bg=THEME["bg_banner"],
+        ).pack(side="left")
+        self.shared_model_var = tk.StringVar(value="...")
+        self.shared_model_menu = tk.OptionMenu(model_row, self.shared_model_var, "...")
+        self.shared_model_menu.config(
+            font=("Segoe UI", 8), bg=THEME["bg_card"], fg=THEME["text_primary"], highlightthickness=0, state="disabled",
+        )
+        self.shared_model_menu.pack(side="right")
         self._small_button(box, "Open SyntheticBrain", self._open_brainito).pack(anchor="w")
         self.brainito_label = tk.Label(
             box, text="", font=("Segoe UI", 7), fg=THEME["text_secondary"], bg=THEME["bg_banner"],
@@ -898,6 +912,60 @@ class YapperDesktopHUD:
             self.brainito_app = ""
             self._save_settings()
             self.brainito_label.config(text="Could not open SyntheticBrain. Try again to choose its app file.")
+
+    def _shared_model_job(self, job: Callable[[], Any], done: Callable[[Any], None]) -> None:
+        """Run a SyntheticBrain request on a worker thread; the menu stays disabled until it answers."""
+        self._shared_model_generation = generation = getattr(self, "_shared_model_generation", 0) + 1
+        self.shared_model_menu.config(state="disabled")
+
+        def worker() -> None:
+            try:
+                result, error = job(), ""
+            except Exception as exc:
+                logger.warning("SyntheticBrain request failed: %s", exc)
+                known = type(exc).__name__ == "SharedModelsError"
+                result, error = None, str(exc) if known else "SyntheticBrain did not answer."
+
+            def update() -> None:
+                if generation != self._shared_model_generation:
+                    return
+                if error:
+                    self.shared_model_var.set("not available")
+                    self.brainito_label.config(text=error)
+                else:
+                    done(result)
+
+            self._run_on_ui(update)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _refresh_shared_models(self) -> None:
+        self.brainito_label.config(text="Asking SyntheticBrain for its models...")
+        self._shared_model_job(self.transcriber.shared_models, self._show_shared_models)
+
+    def _show_shared_models(self, models: Any) -> None:
+        menu = self.shared_model_menu["menu"]
+        menu.delete(0, "end")
+        for name in models.usable:
+            menu.add_command(label=name, command=lambda n=name: self._activate_shared_model(n))
+        self.shared_model_var.set(models.active or "none")
+        self.shared_model_menu.config(state="normal" if models.usable else "disabled")
+        note = "" if models.usable else "No usable model is installed. Download one in SyntheticBrain."
+        if models.blocked:
+            note = (note + " Not offered, no commercial use allowed: " + ", ".join(models.blocked) + ".").strip()
+        self.brainito_label.config(text=note)
+
+    def _activate_shared_model(self, model: str) -> None:
+        self.shared_model_var.set(model)
+        self.brainito_label.config(text=f"Switching SyntheticBrain to {model}...")
+
+        def done(active: str) -> None:
+            self.shared_model_var.set(active)
+            self.shared_model_menu.config(state="normal")
+            self.brainito_label.config(text=f"{active} is now active in SyntheticBrain.")
+            self._refresh_cleanup_status()
+
+        self._shared_model_job(lambda: self.transcriber.activate_shared_model(model), done)
 
     def _refresh_handsfree_setup(self) -> None:
         from src.engine.wakeword import missing_setup  # the engine path was added by the models helpers
@@ -2308,10 +2376,14 @@ class YapperDesktopHUD:
     def quit_app(self) -> None:
         if self.handsfree is not None:
             self.handsfree.stop()
-        self.transcriber.reset_context()
-        self.transcriber.close()
         if self.recorder.is_recording:
             self.recorder.cancel()
+        self.root.withdraw()  # the window closes at once; freeing the model may take a moment
+        self.root.update_idletasks()
+        self.transcriber.reset_context()
+        if self.current_cleanup in ("auto", "local_llm"):
+            self.transcriber.release_models()
+        self.transcriber.close()
         self.hotkey_listener.stop()
         self.history_store.close()
         self.root.destroy()

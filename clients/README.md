@@ -178,4 +178,6 @@ There are two kinds of models, stored in different places:
   models already in the default folder stay where they are and keep working. A separately running engine
   server uses its own `YAPPER_CACHE_DIR`.
 - **Cleanup models** rewrite the text and are used only when cleanup is set to Local. SyntheticBrain
-  downloads and stores them. If Yapper cannot find the SyntheticBrain app, it asks once where it is.
+  downloads and stores them, and owns the active model: choosing one on the Cleanup tab switches it in
+  SyntheticBrain, for every app that uses its active model. Closing Yapper frees the model's
+  memory unless another app used it in the last 10 minutes. If Yapper cannot find the SyntheticBrain app, it asks once where it is.
