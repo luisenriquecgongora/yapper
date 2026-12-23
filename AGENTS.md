@@ -65,7 +65,7 @@ All commits must follow:
 ### 8. Gotchas
 - The AudioWorklet runs from the inline string `PCM_DOWNSAMPLER_WORKLET_CODE` in `packages/core/src/audio/audioProcessor.ts`; there is no separate worklet file.
 - The HUD reads `YAPPER_ENGINE_URL` (default `http://localhost:8000`) and falls back to `http://localhost:8089`.
-- `packages/server` has no `tsconfig.json`, so it is not typechecked yet.
+- `packages/server` is typechecked by `scripts/verify.py` with its own strict `tsconfig.json`.
 - Model archives are downloaded and extracted at runtime by `src/engine/model_loader.py`; never commit them (`dist/*.tar.gz` is a local release cache).
 - The loader only accepts R2 archives whose SHA-256 is in `src/engine/model_checksums.py`. `scripts/upload_models_to_r2.py` rewrites that file on every upload: commit it with the upload, because re-packing a model changes its hash. Never edit it by hand or switch TLS verification off: downloads use the OS trust store (`truststore`).
 - The engine answers browsers only from localhost pages plus `CORS_ORIGINS` (JSON list, e.g. `CORS_ORIGINS='["https://app.example.com"]'`); `src/api/origins.py` applies the same rule to the WebSocket, which CORS does not cover. Clients without an Origin header (HUD, servers) are unaffected.

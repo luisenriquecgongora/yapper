@@ -33,6 +33,7 @@ CHECKS: list[tuple[str, str, str, list[str]]] = [
     ("node", "core typecheck", ".", ["{yarn}", "workspace", "@yapper/core", "tsc", "--noEmit"]),
     ("node", "core build (react imports its dist)", ".", ["{yarn}", "workspace", "@yapper/core", "build"]),
     ("node", "react typecheck", ".", ["{yarn}", "workspace", "@yapper/react", "tsc", "--noEmit"]),
+    ("node", "server typecheck", ".", ["{yarn}", "workspace", "@yapper/server", "tsc", "--noEmit"]),
     ("node", "showcase typecheck", ".", ["{yarn}", "workspace", "yapper-showcase", "tsc", "--noEmit"]),
 ]
 # Linter run on each file an agent edits, by file extension ("{file}" is the file);
