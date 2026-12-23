@@ -5,7 +5,7 @@ to make that model active. Every app that uses the active model therefore sees t
 """
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
 
 import httpx
@@ -42,6 +42,8 @@ TEST_NOTES = {
 }
 UNTESTED_NOTE = "Should run well on this computer, but we have not tested it for cleanup."
 MAX_SUGGESTIONS = 5
+# Read with nvidia-smi and the size of the llama-server process, at SyntheticBrain's 8,192-token context.
+MEASURED_GB = {"qwen2.5:1.5b": 1.4, "llama3.2:3b": 2.6}
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,14 @@ class Download:
 
 
 @dataclass(frozen=True)
+class ModelMemory:
+    """Memory a model takes while loaded, in GB, as an approximation."""
+
+    ram: float
+    vram: float
+
+
+@dataclass(frozen=True)
 class SharedModels:
     active: str
     usable: List[str]
@@ -59,6 +69,8 @@ class SharedModels:
     blocked: List[str]
     # The recommended model first, then others that should work on this computer.
     suggestions: Tuple[Recommendation, ...] = (RECOMMENDED,)
+    # By model name, for installed models and suggestions.
+    memory: Dict[str, ModelMemory] = field(default_factory=dict)
 
 
 def _client() -> httpx.AsyncClient:
@@ -98,6 +110,29 @@ def _suggest(data: Dict[str, Any], blocked: List[str]) -> Tuple[Recommendation, 
     return (RECOMMENDED, *others[: MAX_SUGGESTIONS - 1])
 
 
+def _model_memory(data: Dict[str, Any]) -> Dict[str, ModelMemory]:
+    """What each model takes: measured where we did, read from Ollama when loaded, else SyntheticBrain's estimate.
+
+    A model on the graphics card takes about as much RAM as well: the server process keeps the model file
+    mapped. The estimate leaves out SyntheticBrain's headroom, which is kept free and not used by the model.
+    """
+    memory: Dict[str, ModelMemory] = {}
+    for entry in [*data.get("catalog", []), *data.get("installed", [])]:
+        parts = entry.get("memory") or {}
+        total = float(parts.get("weights_gb") or 0) + float(parts.get("kv_cache_gb") or 0)
+        if total:
+            on_gpu = entry.get("fit") == "fits_gpu"
+            memory[str(entry.get("name"))] = ModelMemory(total, total if on_gpu else 0.0)
+    for name, size in MEASURED_GB.items():
+        if name not in memory or memory[name].vram:
+            memory[name] = ModelMemory(size, size)
+    for entry in data.get("loaded", []):
+        vram = float(entry.get("vram_bytes") or 0) / 1e9
+        total = float(entry.get("size") or 0) / 1e9
+        memory[str(entry.get("name"))] = ModelMemory(total, vram)
+    return memory
+
+
 def _fitting(entry: Dict[str, Any], size_gb: float) -> Dict[str, float]:
     name = str(entry.get("name") or "")
     suits = entry.get("fit") == "fits_gpu" and not entry.get("thinking") and "coder" not in name.lower()
@@ -120,7 +155,7 @@ async def list_shared_models() -> SharedModels:
     for name in names:
         (usable if await _allowed(name) else blocked).append(name)
     return SharedModels(active=str(data.get("active") or ""), usable=usable, blocked=blocked,
-                        suggestions=_suggest(data, blocked))
+                        suggestions=_suggest(data, blocked), memory=_model_memory(data))
 
 
 def _download(pulls: dict, model: str) -> Download:

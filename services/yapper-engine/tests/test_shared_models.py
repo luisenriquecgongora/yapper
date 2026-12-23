@@ -162,3 +162,19 @@ def test_suggests_only_models_that_suit_cleanup_on_this_computer():
     assert [(s.name, s.tested) for s in found] == [
         ("qwen2.5:1.5b", True), ("mine:1b", False), ("llama3.2:3b", True), ("good:3b", False),
     ]
+
+
+def test_memory_is_read_from_loaded_models_and_estimated_for_others():
+    def parts(weights, cache):
+        return {"weights_gb": weights, "kv_cache_gb": cache, "headroom_gb": 0.85, "total_gb": weights + cache + 0.85}
+
+    memory = shared_models._model_memory({
+        "catalog": [{"name": "small:1b", "fit": "fits_gpu", "memory": parts(1.0, 0.25)}],
+        "installed": [{"name": "big:7b", "fit": "slow", "memory": parts(4.5, 0.5)},
+                      {"name": "loaded:3b", "fit": "fits_gpu", "memory": parts(2.0, 0.25)}],
+        "loaded": [{"name": "loaded:3b", "size": 2.9e9, "vram_bytes": 2.5e9}],
+    })
+    assert memory["small:1b"] == shared_models.ModelMemory(1.25, 1.25)
+    assert memory["big:7b"] == shared_models.ModelMemory(5.0, 0.0)
+    assert memory["loaded:3b"] == shared_models.ModelMemory(2.9, 2.5)
+    assert memory["qwen2.5:1.5b"] == shared_models.ModelMemory(1.4, 1.4)
