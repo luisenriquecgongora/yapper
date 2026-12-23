@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -43,6 +44,10 @@ def build_release(version: str = "1.0.0") -> Path:
     logger.info("==================================================================")
     logger.info("🔨 Building Yapper Desktop HUD Release v%s", version)
     logger.info("==================================================================")
+
+    shown = re.search(r'^VERSION = "(.+)"$', (ROOT_DIR / "clients/hud/config.py").read_text(encoding="utf-8"), re.M)
+    if shown is None or shown[1] != version:
+        raise SystemExit(f"Set VERSION in clients/hud/config.py to {version}: the app shows it to users.")
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 

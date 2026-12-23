@@ -4,6 +4,9 @@ import os
 import sys
 from pathlib import Path
 
+# Shown in the settings. The release build refuses to package a different version.
+VERSION = "1.0.4"
+
 # Audio capture specifications
 SAMPLE_RATE = 16000
 AUDIO_CHANNELS = 1

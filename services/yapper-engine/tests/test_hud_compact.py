@@ -317,6 +317,20 @@ def test_history_card_with_a_recording_can_be_played_and_corrected(hud, monkeypa
     assert "I am testing live" in shown and "Typed: I am tasting light" in shown and "Heard: i am" in shown
 
 
+def test_history_says_how_to_get_play_and_correct(hud, monkeypatch):
+    monkeypatch.setattr(hud, "save_recordings", False)
+    hud.open_history()
+    hud.root.update()
+    assert hud.recordings_hint.winfo_ismapped()
+    hud._open_tests_tab()
+    hud.root.update()
+    assert not hud.is_history_open and hud.settings_pages["Tests"].winfo_ismapped()
+    monkeypatch.setattr(hud, "save_recordings", True)
+    hud.open_history()
+    hud.root.update()
+    assert not hud.recordings_hint.winfo_ismapped()
+
+
 def test_ink_stroke_is_written_left_to_right_below_the_orb():
     from clients.hud.config import INK_STROKE_STEPS, ORB_INK_HEIGHT, ORB_SIZE
     from clients.hud.ui import ink_stroke_points
