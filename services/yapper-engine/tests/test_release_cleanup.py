@@ -1,0 +1,60 @@
+"""Release artifacts must support cleanup without a source checkout or running engine."""
+
+import importlib.util
+import subprocess
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def load_builder(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_windows_bundle_includes_engine_and_local_inference(monkeypatch, tmp_path):
+    builder = load_builder("build_windows_release")
+    monkeypatch.setattr(builder, "DIST_DIR", tmp_path)
+    captured = []
+
+    def compile_stub(command, **kwargs):
+        captured.extend(command)
+        (tmp_path / "Yapper.exe").write_bytes(b"mock executable")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", compile_stub)
+    archive = builder.build_release("1.0.4")
+    assert captured[captured.index("--paths") + 1] == str(ROOT / "services" / "yapper-engine")
+    assert "src.engine.cleanup" in captured
+    collections = [captured[i + 1] for i, flag in enumerate(captured) if flag == "--collect-all"]
+    assert {"faster_whisper", "ctranslate2"} <= set(collections)
+    with zipfile.ZipFile(archive) as release:
+        assert release.read("Yapper.exe") == b"mock executable"
+
+
+def test_macos_archive_carries_engine_and_installable_requirements(monkeypatch, tmp_path):
+    builder = load_builder("build_macos_release")
+    root = tmp_path / "source"
+    clients = root / "clients"
+    engine = root / "services" / "yapper-engine"
+    (clients / "hud").mkdir(parents=True)
+    (engine / "src" / "engine").mkdir(parents=True)
+    (clients / "requirements.txt").write_text("requests\n")
+    (engine / "requirements.txt").write_text("openai\n")
+    (engine / "src" / "engine" / "cleanup.py").write_text("# fixture\n")
+    monkeypatch.setattr(builder, "ROOT_DIR", root)
+    monkeypatch.setattr(builder, "DIST_DIR", tmp_path / "dist")
+    archive = builder.build_macos_release("1.0.4")
+    with zipfile.ZipFile(archive) as release:
+        assert "clients/requirements.txt" in release.namelist()
+        assert "services/yapper-engine/src/engine/cleanup.py" in release.namelist()
+        assert "services/yapper-engine/requirements.txt" in release.namelist()
+        launcher = release.read("Yapper.command").decode()
+        assert "set -e" in launcher
+        assert "import sounddevice, pynput, requests, numpy, faster_whisper, openai" in launcher
+        assert "-r clients/requirements.txt -r services/yapper-engine/requirements.txt" in launcher
