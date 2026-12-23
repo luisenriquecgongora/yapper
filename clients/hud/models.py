@@ -2,6 +2,7 @@
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -87,6 +88,29 @@ AVAILABLE_MODELS: List[Dict[str, Any]] = [
         "desc": "Studio model (GPU rec.)",
     },
 ]
+
+
+def _model_loader():
+    engine_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "services", "yapper-engine"))
+    if engine_path not in sys.path:
+        sys.path.insert(0, engine_path)
+    from src.engine import model_loader
+
+    return model_loader
+
+
+def models_dir() -> Path:
+    """Folder new speech models are downloaded to."""
+    return _model_loader().LOCAL_CACHE_DIR
+
+
+def use_models_dir(path: Optional[str]) -> None:
+    """Download speech models to ``path`` (None: the default folder). Raises OSError if it is not writable."""
+    if path:
+        Path(path).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    _model_loader().set_models_dir(path)
 
 
 def check_is_cached(model_id: str) -> bool:

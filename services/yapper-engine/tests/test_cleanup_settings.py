@@ -152,11 +152,15 @@ def test_hud_cleanup_selection_persists_with_other_preferences(monkeypatch, tmp_
     hud.current_language = "es"
     hud.current_vocabulary = "Synthetic Brain"
     hud.use_context = False
+    hud.models_folder = ""
+    hud.brainito_app = ""
+    hud.cleanup_hint_label = MagicMock()
     hud._refresh_cleanup_status = MagicMock()
     hud._on_cleanup_changed("Local (Synthetic Brain / Ollama)")
     saved = json.loads((tmp_path / "settings.json").read_text())
     assert saved == {"model": "tiny.en", "language": "es", "cleanup": "local_llm",
-                     "vocabulary": "Synthetic Brain", "use_context": False}
+                     "vocabulary": "Synthetic Brain", "use_context": False,
+                     "models_dir": "", "brainito_app": ""}
     assert hud._load_settings() == saved
     hud._refresh_cleanup_status.assert_called_once()
 

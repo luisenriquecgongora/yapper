@@ -10,8 +10,11 @@ import sys
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog
 from typing import Any, Callable, Dict, Optional
 
+from .apps import find_brainito, open_path
 from .audio import AudioRecorder
 from .config import (
     AVAILABLE_LANGUAGES,
@@ -38,7 +41,7 @@ from .config import (
 from .hardware import get_system_specs
 from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
-from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility
+from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility, models_dir, use_models_dir
 from .transcriber import TranscriptionClient
 from .handsfree import HandsFreeListener
 from .window import minimize_window, show_in_taskbar
@@ -53,6 +56,14 @@ CLEANUP_MODES = {
     "Offline rules": "rules",
     "Local (Synthetic Brain / Ollama)": "local_llm",
 }
+CLEANUP_HINTS = {
+    "auto": "The engine decides: a cloud model if you set one up, otherwise the offline rules.",
+    "off": "Types exactly what was heard.",
+    "rules": "Removes filler words and fixes capitals and punctuation. Nothing leaves this computer.",
+    "local_llm": "An AI model on this computer rewrites the text into clean sentences.",
+}
+SETTINGS_TABS = ("Speech", "Cleanup", "Words", "Hands-free")
+SETTINGS_HEIGHT = EXPANDED_HEIGHT + 90
 
 
 def ink_stroke_points(steps_done: int) -> list[float]:
@@ -132,6 +143,13 @@ class YapperDesktopHUD:
         self.current_vocabulary = str(saved.get("vocabulary", ""))[:512]
         self.use_context = bool(saved.get("use_context", False))
         self.handsfree: Optional[HandsFreeListener] = None
+        self.brainito_app = str(saved.get("brainito_app") or "")
+        self.models_folder = str(saved.get("models_dir") or "")
+        if self.models_folder:
+            try:
+                use_models_dir(self.models_folder)
+            except OSError as exc:  # e.g. an unplugged drive: keep the choice, use the default for now
+                logger.warning("Models folder is not available, using the default: %s", exc)
         self.is_settings_open = False
         self.is_history_open = False
         self.is_compact = False
@@ -252,6 +270,8 @@ class YapperDesktopHUD:
                     "cleanup": self.current_cleanup,
                     "vocabulary": self.current_vocabulary,
                     "use_context": self.use_context,
+                    "models_dir": self.models_folder,
+                    "brainito_app": self.brainito_app,
                 }, f, indent=2)
         except Exception as e:
             logger.warning("Could not save HUD settings: %s", e)
@@ -499,7 +519,7 @@ class YapperDesktopHUD:
 
         hdr_lbl = tk.Label(
             header_frame,
-            text="SETTINGS & MODELS",
+            text="SETTINGS",
             font=("Segoe UI", 8, "bold"),
             fg=THEME["text_subtle"],
             bg=THEME["bg_card"],
@@ -519,8 +539,96 @@ class YapperDesktopHUD:
         collapse_btn.bind("<Button-1>", lambda e: self.close_settings())
         bind_hover(collapse_btn, THEME["bg_card"], THEME["bg_card"], THEME["text_muted"], THEME["accent_red"])
 
+        # 2. Tabs: one page per topic
+        tab_bar = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        tab_bar.pack(fill="x", pady=(0, 6))
+        self.settings_pages: Dict[str, tk.Frame] = {}
+        self.settings_tab_btns: Dict[str, tk.Label] = {}
+        page_area = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        for name in SETTINGS_TABS:
+            tab = tk.Label(tab_bar, text=name, font=("Segoe UI", 8, "bold"), cursor="hand2", pady=3)
+            tab.pack(side="left", fill="x", expand=True, padx=1)
+            tab.bind("<Button-1>", lambda e, n=name: self.show_settings_tab(n))
+            self.settings_tab_btns[name] = tab
+            self.settings_pages[name] = tk.Frame(page_area, bg=THEME["bg_card"])
+        self._build_speech_page(self.settings_pages["Speech"])
+        self._build_cleanup_page(self.settings_pages["Cleanup"])
+        self._build_words_page(self.settings_pages["Words"])
+        self._build_handsfree_page(self.settings_pages["Hands-free"])
+
+        # 3. Footer Row with Privacy note, Flush History & Done button (packed first: it is always visible)
+        footer_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        footer_frame.pack(fill="x", side="bottom")
+        page_area.pack(fill="both", expand=True, pady=(0, 6))
+        self.show_settings_tab(SETTINGS_TABS[0])
+
+        tk.Label(
+            footer_frame,
+            text="Local or cloud processing",
+            font=("Segoe UI", 7, "italic"),
+            fg=THEME["text_subtle"],
+            bg=THEME["bg_card"],
+        ).pack(side="left")
+
+        done_btn = tk.Label(
+            footer_frame,
+            text="Done",
+            font=("Segoe UI", 8, "bold"),
+            fg=THEME["bg_card"],
+            bg=THEME["text_primary"],
+            cursor="hand2",
+            padx=10,
+            pady=2,
+        )
+        done_btn.pack(side="right")
+        done_btn.bind("<Button-1>", lambda e: self.close_settings())
+        bind_hover(done_btn, THEME["text_primary"], THEME["accent_red"])
+
+        self.settings_flush_btn = tk.Label(
+            footer_frame,
+            text="Flush History",
+            font=("Segoe UI", 7, "bold"),
+            fg=THEME["text_muted"],
+            bg=THEME["bg_card"],
+            relief="solid",
+            bd=1,
+            cursor="hand2",
+            padx=6,
+            pady=2,
+        )
+        self.settings_flush_btn.pack(side="right", padx=(0, 6))
+        self.settings_flush_btn.bind("<Button-1>", lambda e: self._on_settings_flush_clicked())
+
+    def show_settings_tab(self, name: str) -> None:
+        for other, page in self.settings_pages.items():
+            page.pack_forget()
+            self.settings_tab_btns[other].config(bg=THEME["bg_banner"], fg=THEME["text_muted"])
+        self.settings_pages[name].pack(fill="both", expand=True)
+        self.settings_tab_btns[name].config(bg=THEME["text_primary"], fg=THEME["bg_card"])
+        if name == "Hands-free":
+            self._refresh_handsfree_setup()
+
+    def _hint(self, page: tk.Frame, text: str) -> tk.Label:
+        label = tk.Label(
+            page, text=text, font=("Segoe UI", 8), fg=THEME["text_muted"], bg=THEME["bg_card"],
+            anchor="w", justify="left", wraplength=310,
+        )
+        label.pack(fill="x", pady=(0, 6))
+        return label
+
+    def _small_button(self, parent: tk.Frame, text: str, command: Callable[[], None]) -> tk.Label:
+        button = tk.Label(
+            parent, text=text, font=("Segoe UI", 8, "bold"), fg=THEME["text_primary"], bg=THEME["btn_uninstalled_bg"],
+            cursor="hand2", padx=8, pady=2,
+        )
+        button.bind("<Button-1>", lambda e: command())
+        bind_hover(button, THEME["btn_uninstalled_bg"], THEME["btn_uninstalled_hover"])
+        return button
+
+    def _build_speech_page(self, page: tk.Frame) -> None:
+        """Speech-to-text: hardware, Whisper models, where they are stored, spoken language."""
         # 2. System Hardware Specs Banner
-        hw_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_banner"], bd=1, relief="solid", padx=8, pady=4)
+        hw_frame = tk.Frame(page, bg=THEME["bg_banner"], bd=1, relief="solid", padx=8, pady=4)
         hw_frame.pack(fill="x", pady=(0, 6))
 
         ram_val = self.system_specs.get("ram_gb", 8.0)
@@ -571,10 +679,10 @@ class YapperDesktopHUD:
         ).pack(fill="x")
 
         # 3. Scrollable Models List
-        list_outer = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        list_outer = tk.Frame(page, bg=THEME["bg_card"])
         list_outer.pack(fill="both", expand=True, pady=(0, 6))
 
-        self.models_canvas = tk.Canvas(list_outer, bg=THEME["bg_card"], highlightthickness=0, height=205)
+        self.models_canvas = tk.Canvas(list_outer, bg=THEME["bg_card"], highlightthickness=0, height=170)
         self.models_scrollbar = tk.Scrollbar(list_outer, orient="vertical", command=self.models_canvas.yview)
         self.models_content = tk.Frame(self.models_canvas, bg=THEME["bg_card"])
 
@@ -598,7 +706,7 @@ class YapperDesktopHUD:
         self._build_model_cards(_on_mousewheel)
 
         # 4. Spoken Language Selector Row
-        lang_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        lang_frame = tk.Frame(page, bg=THEME["bg_card"])
         lang_frame.pack(fill="x", pady=(0, 6))
 
         tk.Label(
@@ -642,10 +750,26 @@ class YapperDesktopHUD:
         )
         self.lang_menu.pack(side="right", fill="x", expand=True)
 
-        cleanup_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
+        # 5. Where models are downloaded
+        self.models_dir_label = tk.Label(
+            page, text="", font=("Segoe UI", 7), fg=THEME["text_secondary"], bg=THEME["bg_card"],
+            anchor="w", justify="left", wraplength=310,
+        )
+        self.models_dir_label.pack(fill="x")
+        folder_row = tk.Frame(page, bg=THEME["bg_card"])
+        folder_row.pack(fill="x", pady=(2, 0))
+        self._small_button(folder_row, "Change folder...", self._choose_models_folder).pack(side="left")
+        self._small_button(folder_row, "Open folder", self._open_models_folder).pack(side="left", padx=6)
+        self._small_button(folder_row, "Use default", lambda: self._set_models_folder("")).pack(side="left")
+        self._sync_models_folder_label()
+
+    def _build_cleanup_page(self, page: tk.Frame) -> None:
+        """What happens to the text after transcription, and where its AI models come from."""
+        self._hint(page, "What Yapper does with your words after hearing them, before typing.")
+        cleanup_frame = tk.Frame(page, bg=THEME["bg_card"])
         cleanup_frame.pack(fill="x", pady=(0, 4))
         tk.Label(
-            cleanup_frame, text="Cleanup:", font=("Segoe UI", 8),
+            cleanup_frame, text="Clean up text:", font=("Segoe UI", 8),
             fg=THEME["text_secondary"], bg=THEME["bg_card"],
         ).pack(side="left")
         self.cleanup_var = tk.StringVar(value=next(
@@ -661,76 +785,128 @@ class YapperDesktopHUD:
         )
         cleanup_menu.pack(side="right")
         self.cleanup_status_label = tk.Label(
-            self.settings_drawer, text="", font=("Segoe UI", 7),
+            page, text="", font=("Segoe UI", 7),
             fg=THEME["text_secondary"], bg=THEME["bg_card"],
             anchor="w", wraplength=310,
         )
         self.cleanup_status_label.pack(fill="x", pady=(0, 6))
+        self.cleanup_hint_label = self._hint(page, CLEANUP_HINTS[self.current_cleanup])
 
+        box = tk.Frame(page, bg=THEME["bg_banner"], bd=1, relief="solid", padx=8, pady=6)
+        box.pack(fill="x", pady=(6, 0))
         tk.Label(
-            self.settings_drawer, text="Custom vocabulary (names, terms):", font=("Segoe UI", 8),
+            box, text="AI models for cleanup", font=("Segoe UI", 8, "bold"),
+            fg=THEME["text_primary"], bg=THEME["bg_banner"], anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            box, text="They are managed in Brainito (Synthetic Brain), not here: download them and pick the active "
+            "one there. Yapper uses whichever is active when cleanup is set to Local.",
+            font=("Segoe UI", 8), fg=THEME["text_muted"], bg=THEME["bg_banner"],
+            anchor="w", justify="left", wraplength=290,
+        ).pack(fill="x", pady=(2, 6))
+        self._small_button(box, "Open Brainito", self._open_brainito).pack(anchor="w")
+        self.brainito_label = tk.Label(
+            box, text="", font=("Segoe UI", 7), fg=THEME["text_secondary"], bg=THEME["bg_banner"],
+            anchor="w", justify="left", wraplength=290,
+        )
+        self.brainito_label.pack(fill="x", pady=(4, 0))
+
+    def _build_words_page(self, page: tk.Frame) -> None:
+        """Hints that help recognition: custom vocabulary and recent words."""
+        self._hint(page, "Help Yapper spell names and terms it often gets wrong. Separate them with commas.")
+        tk.Label(
+            page, text="Custom vocabulary (names, terms):", font=("Segoe UI", 8),
             fg=THEME["text_secondary"], bg=THEME["bg_card"], anchor="w",
         ).pack(fill="x")
         self.vocabulary_var = tk.StringVar(value=self.current_vocabulary)
-        vocabulary_entry = tk.Entry(self.settings_drawer, textvariable=self.vocabulary_var, font=("Segoe UI", 8))
+        vocabulary_entry = tk.Entry(page, textvariable=self.vocabulary_var, font=("Segoe UI", 8))
         vocabulary_entry.pack(fill="x", pady=(0, 4))
         vocabulary_entry.bind("<FocusOut>", lambda event: self._save_vocabulary())
         vocabulary_entry.bind("<Return>", lambda event: self._save_vocabulary())
         self.context_var = tk.BooleanVar(value=self.use_context)
         tk.Checkbutton(
-            self.settings_drawer, text="Remember recent words until reset", variable=self.context_var,
+            page, text="Remember recent words until reset", variable=self.context_var,
             command=self._on_context_changed, font=("Segoe UI", 8), bg=THEME["bg_card"],
         ).pack(anchor="w")
         tk.Button(
-            self.settings_drawer, text="Reset conversation context", command=self.transcriber.reset_context,
+            page, text="Reset conversation context", command=self.transcriber.reset_context,
             font=("Segoe UI", 8), bg=THEME["bg_card"],
         ).pack(anchor="w")
+
+    def _build_handsfree_page(self, page: tk.Frame) -> None:
+        """Wake-word dictation."""
+        self._hint(page, "Say the wake word instead of pressing the hotkey, then speak. Yapper types when you stop.")
         self.handsfree_var = tk.BooleanVar(value=False)
         tk.Checkbutton(
-            self.settings_drawer, text="Hands-free microphone (local wake word)", variable=self.handsfree_var,
+            page, text="Hands-free microphone (local wake word)", variable=self.handsfree_var,
             command=self._toggle_handsfree, font=("Segoe UI", 8), bg=THEME["bg_card"],
         ).pack(anchor="w", pady=(2, 4))
+        self.handsfree_setup_label = self._hint(page, "")
 
-        # 5. Footer Row with Privacy note, Flush History & Done button
-        footer_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
-        footer_frame.pack(fill="x")
+    # -------------------------------------------------------------------------
+    # Models folder, Brainito and hands-free setup
+    # -------------------------------------------------------------------------
+    def _sync_models_folder_label(self, note: str = "") -> None:
+        self.models_dir_label.config(text=note or f"Models are saved in: {models_dir()}")
 
-        tk.Label(
-            footer_frame,
-            text="Local or cloud processing",
-            font=("Segoe UI", 7, "italic"),
-            fg=THEME["text_subtle"],
-            bg=THEME["bg_card"],
-        ).pack(side="left")
-
-        done_btn = tk.Label(
-            footer_frame,
-            text="Done",
-            font=("Segoe UI", 8, "bold"),
-            fg=THEME["bg_card"],
-            bg=THEME["text_primary"],
-            cursor="hand2",
-            padx=10,
-            pady=2,
+    def _choose_models_folder(self) -> None:
+        chosen = filedialog.askdirectory(
+            parent=self.root, title="Where should Yapper save speech models?", initialdir=str(models_dir()),
         )
-        done_btn.pack(side="right")
-        done_btn.bind("<Button-1>", lambda e: self.close_settings())
-        bind_hover(done_btn, THEME["text_primary"], THEME["accent_red"])
+        if chosen:
+            self._set_models_folder(str(Path(chosen)))
 
-        self.settings_flush_btn = tk.Label(
-            footer_frame,
-            text="Flush History",
-            font=("Segoe UI", 7, "bold"),
-            fg=THEME["text_muted"],
-            bg=THEME["bg_card"],
-            relief="solid",
-            bd=1,
-            cursor="hand2",
-            padx=6,
-            pady=2,
+    def _set_models_folder(self, folder: str) -> None:
+        if self.downloading_models:
+            self._sync_models_folder_label("Wait for the download to finish, then change the folder.")
+            return
+        try:
+            use_models_dir(folder or None)
+        except OSError as exc:
+            logger.warning("Cannot use models folder: %s", exc)
+            self._sync_models_folder_label(f"Yapper cannot write to {folder}. Choose another folder.")
+            return
+        self.models_folder = folder
+        self._save_settings()
+        self._sync_models_folder_label()
+        self._refresh_all_model_cards()
+
+    def _open_models_folder(self) -> None:
+        folder = models_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            open_path(folder)
+        except OSError as exc:
+            logger.warning("Cannot open models folder: %s", exc)
+            self._sync_models_folder_label(f"Could not open {folder}")
+
+    def _open_brainito(self) -> None:
+        app = find_brainito(self.brainito_app)
+        if app is None:
+            self.brainito_label.config(text="Brainito was not found. Choose its app file once and Yapper remembers it.")
+            chosen = filedialog.askopenfilename(parent=self.root, title="Where is the Brainito app?")
+            if not chosen:
+                return
+            app = Path(chosen)
+            self.brainito_app = str(app)
+            self._save_settings()
+        try:
+            open_path(app)
+            self.brainito_label.config(text="Opening Brainito...")
+        except OSError as exc:
+            logger.warning("Cannot open Brainito: %s", exc)
+            self.brainito_app = ""
+            self._save_settings()
+            self.brainito_label.config(text="Could not open Brainito. Try again to choose its app file.")
+
+    def _refresh_handsfree_setup(self) -> None:
+        from src.engine.wakeword import missing_setup  # the engine path was added by the models helpers
+
+        missing = missing_setup()
+        self.handsfree_setup_label.config(
+            text="Not set up yet. Missing: " + ", ".join(missing) + ". See \"Wake Word\" in the engine README."
+            if missing else "Ready: the wake-word model is installed. Listening happens on this computer.",
         )
-        self.settings_flush_btn.pack(side="right", padx=(0, 6))
-        self.settings_flush_btn.bind("<Button-1>", lambda e: self._on_settings_flush_clicked())
 
     def _build_model_cards(self, mousewheel_handler: Callable) -> None:
         """Construct individual card elements for each available Whisper model."""
@@ -1686,7 +1862,7 @@ class YapperDesktopHUD:
         self.drawer_divider.pack(fill="x", side="top")
         self.settings_drawer.pack(fill="both", expand=True, side="top")
         cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
-        self.root.geometry(f"{PILL_WIDTH}x{min(EXPANDED_HEIGHT + 200, self.root.winfo_screenheight() - 40)}+{cur_x}+{cur_y}")
+        self.root.geometry(f"{PILL_WIDTH}x{min(SETTINGS_HEIGHT, self.root.winfo_screenheight() - 40)}+{cur_x}+{cur_y}")
         self._refresh_all_model_cards()
         self._sync_settings_flush_button()
         self._refresh_cleanup_status()
@@ -1755,6 +1931,7 @@ class YapperDesktopHUD:
 
     def _on_cleanup_changed(self, selected_label: str) -> None:
         self.current_cleanup = CLEANUP_MODES[selected_label]
+        self.cleanup_hint_label.config(text=CLEANUP_HINTS[self.current_cleanup])
         self._save_settings()
         self._refresh_cleanup_status()
 

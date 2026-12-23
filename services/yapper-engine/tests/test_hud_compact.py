@@ -112,6 +112,7 @@ def test_recording_while_compact_keeps_pill_collapsed(hud):
 def test_cleanup_controls_fit_settings_drawer(hud, monkeypatch):
     monkeypatch.setattr(hud, "_save_settings", MagicMock())
     hud.open_settings()
+    hud.show_settings_tab("Cleanup")
     hud._on_cleanup_changed("Local (Synthetic Brain / Ollama)")
     hud.cleanup_status_label.config(text="Synthetic Brain: test-model")
     hud.root.update_idletasks()
@@ -119,10 +120,14 @@ def test_cleanup_controls_fit_settings_drawer(hud, monkeypatch):
     assert label.winfo_ismapped()
     assert label.winfo_rooty() + label.winfo_height() <= hud.root.winfo_rooty() + hud.root.winfo_height()
     bottom = hud.root.winfo_rooty() + hud.root.winfo_height()
-    for widget in hud.settings_drawer.winfo_children():
-        assert widget.winfo_ismapped()
-        assert widget.winfo_height() >= min(widget.winfo_reqheight(), 40), widget
-        assert widget.winfo_rooty() + widget.winfo_height() <= bottom, widget
+    for name, page in hud.settings_pages.items():
+        hud.show_settings_tab(name)
+        hud.root.update()
+        assert [n for n, p in hud.settings_pages.items() if p.winfo_ismapped()] == [name]
+        for widget in [*hud.settings_drawer.winfo_children(), *page.winfo_children()]:
+            assert widget.winfo_ismapped(), (name, widget)
+            assert widget.winfo_height() >= min(widget.winfo_reqheight(), 40), (name, widget)
+            assert widget.winfo_rooty() + widget.winfo_height() <= bottom, (name, widget)
     assert hud.current_cleanup == "local_llm"
     hud._save_settings.assert_called_once()
 
