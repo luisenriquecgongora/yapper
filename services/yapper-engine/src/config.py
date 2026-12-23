@@ -88,21 +88,21 @@ class Settings(BaseSettings):
     POSTPROCESS_LLM_PROVIDER: Literal["auto", "synthetic_brain", "brainito", "ollama"] = Field(
         default="auto",
         description=(
-            "Local LLM for 'local_llm': 'auto' (Synthetic Brain when its gateway runs, else Ollama), "
+            "Local LLM for 'local_llm': 'auto' (SyntheticBrain when its gateway runs, else Ollama), "
             "'synthetic_brain' (legacy alias: 'brainito') or 'ollama' (only POSTPROCESS_LLM_URL)"
         ),
     )
     BRAINITO_URL: str = Field(
         default="http://127.0.0.1:11436",
-        description="Brainito gateway, the local model manager shared by Yapper, Emiliano and other apps",
+        description="SyntheticBrain gateway, the local model manager shared by Yapper, Emiliano and other apps",
     )
     BRAINITO_TOKEN: str = Field(
         default="",
-        description="Brainito gateway token; empty reads the token file the Brainito app writes",
+        description="SyntheticBrain gateway token; empty reads the token file the SyntheticBrain app writes",
     )
     BRAINITO_TOKEN_FILE: str = Field(
         default="",
-        description="Path of Brainito's api_token file; empty uses the Brainito app-data folder",
+        description="Path of SyntheticBrain's api_token file; empty uses the SyntheticBrain app-data folder",
     )
     POSTPROCESS_LLM_URL: str = Field(
         default="http://localhost:11434/v1",

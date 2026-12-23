@@ -63,8 +63,8 @@ async def test_backends_receive_prompt_without_global_mutation():
     cloud = OpenAICompatibleTranscriber(api_key="test")
     create = AsyncMock(return_value=SimpleNamespace(text="Yapper"))
     cloud._client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
-    assert await cloud.transcribe(pcm, prompt="Yapper, Synthetic Brain") == "Yapper"
-    assert create.call_args.kwargs["prompt"] == "Yapper, Synthetic Brain"
+    assert await cloud.transcribe(pcm, prompt="Yapper, SyntheticBrain") == "Yapper"
+    assert create.call_args.kwargs["prompt"] == "Yapper, SyntheticBrain"
 
     local = LocalFasterWhisperTranscriber()
     model = MagicMock()

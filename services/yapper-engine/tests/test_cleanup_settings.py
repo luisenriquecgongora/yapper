@@ -121,11 +121,11 @@ def test_status_skips_legacy_engine_and_reports_supported_fallback(monkeypatch):
     def get(url, **kwargs):
         if ":8000" in url:
             return SimpleNamespace(status_code=404)
-        return SimpleNamespace(status_code=200, json=lambda: {"label": "Synthetic Brain: test-model"})
+        return SimpleNamespace(status_code=200, json=lambda: {"label": "SyntheticBrain: test-model"})
 
     monkeypatch.setattr(requests, "get", get)
     hud_client = TranscriptionClient(engine_url="http://localhost:8000")
-    assert hud_client.cleanup_status("local_llm") == "Synthetic Brain: test-model"
+    assert hud_client.cleanup_status("local_llm") == "SyntheticBrain: test-model"
 
 
 def test_status_uses_local_probe_when_http_engines_are_unavailable(monkeypatch):
@@ -150,7 +150,7 @@ def test_hud_cleanup_selection_persists_with_other_preferences(monkeypatch, tmp_
     hud = object.__new__(ui.YapperDesktopHUD)
     hud.current_model = "tiny.en"
     hud.current_language = "es"
-    hud.current_vocabulary = "Synthetic Brain"
+    hud.current_vocabulary = "SyntheticBrain"
     hud.use_context = False
     hud.models_folder = ""
     hud.brainito_app = ""
@@ -159,7 +159,7 @@ def test_hud_cleanup_selection_persists_with_other_preferences(monkeypatch, tmp_
     hud._on_cleanup_changed("Local (SyntheticBrain / Ollama)")
     saved = json.loads((tmp_path / "settings.json").read_text())
     assert saved == {"model": "tiny.en", "language": "es", "cleanup": "local_llm",
-                     "vocabulary": "Synthetic Brain", "use_context": False,
+                     "vocabulary": "SyntheticBrain", "use_context": False,
                      "models_dir": "", "brainito_app": ""}
     assert hud._load_settings() == saved
     hud._refresh_cleanup_status.assert_called_once()
@@ -199,7 +199,7 @@ async def test_status_uses_current_name_without_exposing_credentials(monkeypatch
         "brainito", "http://localhost/v1", "private-test-value", "test-model",
     )))
     result = await cleanup.cleanup_status("local_llm")
-    assert result == {"status": "available", "label": "Synthetic Brain: test-model"}
+    assert result == {"status": "available", "label": "SyntheticBrain: test-model"}
     assert "private-test-value" not in json.dumps(result)
 
 

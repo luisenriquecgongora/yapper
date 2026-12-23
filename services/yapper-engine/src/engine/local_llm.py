@@ -1,7 +1,7 @@
 """Choosing the local LLM used for transcript cleanup (``POSTPROCESS_MODE=local_llm``).
 
-Brainito is the model manager on this machine: when its gateway runs, cleanup goes through it and uses
-the model active there, so every app shares one loaded model. Without Brainito, Yapper talks to Ollama
+SyntheticBrain is the model manager on this machine: when its gateway runs, cleanup goes through it and uses
+the model active there, so every app shares one loaded model. Without SyntheticBrain, Yapper talks to Ollama
 directly and shares models itself: it asks which models are in memory or downloaded and picks one. Models whose license forbids
 commercial use (such as the Qwen Research License of ``qwen2.5-coder:3b``) are skipped unless
 ``POSTPROCESS_LLM_COMMERCIAL_ONLY`` is off.
@@ -33,7 +33,7 @@ NONCOMMERCIAL_MARKERS = (
 
 _license_cache: Dict[str, bool] = {}
 
-# Brainito's active model, cached so each utterance does not ask Brainito's slower /api/status.
+# SyntheticBrain's active model, cached so each utterance does not ask SyntheticBrain's slower /api/status.
 BRAINITO_STATUS_TTL_SECONDS = 30.0
 _brainito_cache: Dict[str, Tuple[float, Optional[str]]] = {}
 
@@ -51,7 +51,7 @@ class LocalLLMTarget:
 
 
 def default_brainito_token_file() -> Path:
-    """Where the Brainito desktop app keeps its gateway token (its Tauri app-data folder)."""
+    """Where the SyntheticBrain desktop app keeps its gateway token (its Tauri app-data folder)."""
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     elif sys.platform == "darwin":
@@ -62,7 +62,7 @@ def default_brainito_token_file() -> Path:
 
 
 def brainito_token() -> str:
-    """BRAINITO_TOKEN, else the token file the Brainito app writes; "" when there is none."""
+    """BRAINITO_TOKEN, else the token file the SyntheticBrain app writes; "" when there is none."""
     if settings.BRAINITO_TOKEN:
         return settings.BRAINITO_TOKEN.strip()
     path = Path(settings.BRAINITO_TOKEN_FILE) if settings.BRAINITO_TOKEN_FILE else default_brainito_token_file()
@@ -184,7 +184,7 @@ async def pick_local_model(configured: str) -> Optional[str]:
 
 
 async def _brainito_running(base_url: str) -> bool:
-    """True when Brainito's gateway answers ``GET /health`` (no token needed)."""
+    """True when SyntheticBrain's gateway answers ``GET /health`` (no token needed)."""
     try:
         async with httpx.AsyncClient(timeout=1.0) as http:
             response = await http.get(f"{base_url}/health")
@@ -194,7 +194,7 @@ async def _brainito_running(base_url: str) -> bool:
 
 
 async def _brainito_active_model(base_url: str, token: str) -> Optional[str]:
-    """The model active in Brainito (``GET /api/status``), cached briefly; None if it cannot say.
+    """The model active in SyntheticBrain (``GET /api/status``), cached briefly; None if it cannot say.
 
     /api/status also scans the hardware, which takes a few seconds, hence the cache.
     """
@@ -217,11 +217,11 @@ async def _brainito_active_model(base_url: str, token: str) -> Optional[str]:
 async def resolve_local_target() -> Optional[LocalLLMTarget]:
     """Where to send a local cleanup request, or None to use the rule cleanup.
 
-    POSTPROCESS_LLM_PROVIDER: 'brainito' uses only Brainito, 'ollama' only Ollama directly, and 'auto'
-    uses Brainito when it is running and Ollama otherwise. Brainito decides the model; Yapper only
+    POSTPROCESS_LLM_PROVIDER: 'brainito' uses only SyntheticBrain, 'ollama' only Ollama directly, and 'auto'
+    uses SyntheticBrain when it is running and Ollama otherwise. SyntheticBrain decides the model; Yapper only
     refuses it when its license forbids commercial use, and then falls back to the rules rather than
-    loading a different model behind Brainito's back. While Brainito runs, Ollama is never called
-    directly, even when Brainito cannot answer: a direct call with other settings would load a second
+    loading a different model behind SyntheticBrain's back. While SyntheticBrain runs, Ollama is never called
+    directly, even when SyntheticBrain cannot answer: a direct call with other settings would load a second
     copy of the model.
     """
     provider = settings.POSTPROCESS_LLM_PROVIDER
@@ -232,7 +232,7 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
         model = await _brainito_active_model(base_url, token) if running and token else None
         if running and not model:
             logger.warning(
-                "Brainito is running but did not name its active model%s; using the rule cleanup.",
+                "SyntheticBrain is running but did not name its active model%s; using the rule cleanup.",
                 "" if token else " (no token: set BRAINITO_TOKEN or BRAINITO_TOKEN_FILE)",
             )
             return None
@@ -240,8 +240,8 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
             headers = {"Authorization": f"Bearer {token}"}
             if not await model_allowed(f"{base_url}/ollama", model, headers=headers):
                 logger.warning(
-                    "Brainito's active model %s has a non-commercial license; activate another model in "
-                    "Brainito or set POSTPROCESS_LLM_COMMERCIAL_ONLY=false. Using the rule cleanup.",
+                    "SyntheticBrain's active model %s has a non-commercial license; activate another model in "
+                    "SyntheticBrain or set POSTPROCESS_LLM_COMMERCIAL_ONLY=false. Using the rule cleanup.",
                     model,
                 )
                 return None

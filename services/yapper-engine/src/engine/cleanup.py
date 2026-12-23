@@ -22,7 +22,7 @@ async def cleanup_status(mode: Optional[CleanupMode] = None) -> dict[str, str]:
     if target is None:
         return {"status": "fallback", "label": "Local cleanup unavailable; using rules"}
     if target.provider == "brainito":
-        return {"status": "available", "label": f"Synthetic Brain: {target.model}"}
+        return {"status": "available", "label": f"SyntheticBrain: {target.model}"}
 
     # Resolution can select a configured model even if Ollama is stopped. Confirm
     # that the model exists before describing the provider as available.
