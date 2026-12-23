@@ -147,3 +147,30 @@ def get_system_specs() -> Dict[str, Any]:
         "is_unified": is_unified,
         "os_name": "macOS" if sys.platform == "darwin" else ("Windows" if sys.platform == "win32" else "Linux"),
     }
+
+
+def own_memory_mb() -> float:
+    """RAM this process uses now, in MB; 0.0 when it cannot be read."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t)
+                for name in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                             "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage",
+                             "PeakPagefileUsage")
+            ]
+
+        current_process = ctypes.WinDLL("kernel32").GetCurrentProcess
+        current_process.restype = wintypes.HANDLE
+        read = ctypes.WinDLL("psapi").GetProcessMemoryInfo
+        read.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        ok = read(current_process(), ctypes.byref(counters), counters.cb)
+        return counters.WorkingSetSize / 1024**2 if ok else 0.0
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 1024**2 if sys.platform == "darwin" else peak / 1024

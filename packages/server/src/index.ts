@@ -71,7 +71,7 @@ app.post('/api/transcribe', upload.single('file'), async (req: Request, res: Res
       : 'https://api.openai.com/v1/audio/transcriptions';
 
     const formData = new FormData();
-    const blob = new Blob([file.buffer], { type: file.mimetype });
+    const blob = new Blob([Uint8Array.from(file.buffer)], { type: file.mimetype });
     formData.append('file', blob, file.originalname || 'audio.webm');
     formData.append('model', isGroq ? 'whisper-large-v3-turbo' : 'gpt-4o-mini-transcribe');
 

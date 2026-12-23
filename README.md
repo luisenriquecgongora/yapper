@@ -435,7 +435,7 @@ yarn build
 
 ## 🚀 Releases & Cloudflare R2 Retention Policy
 
-Yapper Desktop binaries and bundled model assets are published to the `luisenrique-releases` Cloudflare R2 bucket (models under `yapper/models/`). The raw `Yapper.exe` is only on GitHub Releases; R2 holds the zips and `version.json`:
+Yapper Desktop binaries and bundled model assets are published to the `luisenrique-releases` Cloudflare R2 bucket (models under `yapper/models/`). The Windows zip holds a `Yapper` folder: extract all of it and run `Yapper.exe` inside. R2 holds the zips and `version.json`:
 
 * **CDN Base URL**: `https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev`
 * **Canonical Latest Windows**: `https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev/yapper/latest/Yapper-windows-x64.zip`

@@ -29,7 +29,7 @@ class BaseTranscriber(abc.ABC):
     """Abstract base transcriber defining standard audio transcription contract."""
 
     @abc.abstractmethod
-    async def transcribe(self, pcm_bytes: bytes, language: str = "en") -> str:
+    async def transcribe(self, pcm_bytes: bytes, language: str = "en", prompt: str = "") -> str:
         """Transcribe raw 16kHz 16-bit mono PCM bytes into text."""
         pass
 
@@ -65,7 +65,7 @@ class OpenAICompatibleTranscriber(BaseTranscriber):
             )
         return self._client
 
-    async def transcribe(self, pcm_bytes: bytes, language: str = "en") -> str:
+    async def transcribe(self, pcm_bytes: bytes, language: str = "en", prompt: str = "") -> str:
         if not pcm_bytes or len(pcm_bytes) < 3200:  # < 0.1s
             return ""
 
@@ -79,6 +79,7 @@ class OpenAICompatibleTranscriber(BaseTranscriber):
                 language=language if language and language != "auto" else None,
                 response_format="json",
                 temperature=0.0,
+                **({"prompt": prompt} if prompt else {}),
             )
             raw_text = getattr(response, "text", "") or ""
             return raw_text.strip()
@@ -132,7 +133,7 @@ class LocalFasterWhisperTranscriber(BaseTranscriber):
             logger.info("faster-whisper model '%s' loaded into memory.", self.model_size)
         return self._model
 
-    def _sync_transcribe(self, pcm_bytes: bytes, language: str) -> str:
+    def _sync_transcribe(self, pcm_bytes: bytes, language: str, prompt: str = "") -> str:
         int16_arr = np.frombuffer(pcm_bytes, dtype=np.int16)
         audio_float = int16_arr.astype(np.float32) / 32768.0
 
@@ -143,25 +144,34 @@ class LocalFasterWhisperTranscriber(BaseTranscriber):
             beam_size=1,  # Greedy decoding for low-latency streaming
             temperature=0.0,
             vad_filter=False,  # VAD gating is already performed upstream by SileroVAD
+            **({"initial_prompt": prompt} if prompt else {}),
         )
 
         texts = [seg.text for seg in segments]
         return " ".join(texts).strip()
 
-    async def transcribe(self, pcm_bytes: bytes, language: str = "en") -> str:
+    async def transcribe(self, pcm_bytes: bytes, language: str = "en", prompt: str = "") -> str:
         if not pcm_bytes or len(pcm_bytes) < 3200:
             return ""
 
-        return await asyncio.to_thread(self._sync_transcribe, pcm_bytes, language)
+        return await asyncio.to_thread(self._sync_transcribe, pcm_bytes, language, prompt)
 
 
 _TRANSCRIBER_CACHE: dict = {}
 
 
+def release_other_local_models(keep: str) -> None:
+    """Free every local Whisper model except ``keep``; one still transcribing is freed when it finishes."""
+    for key in [k for k in _TRANSCRIBER_CACHE if k.startswith("local:") and k != f"local:{keep}"]:
+        del _TRANSCRIBER_CACHE[key]
+        logger.info("Freed speech model %s", key.removeprefix("local:"))
+
+
 def get_transcriber(backend: Optional[str] = None, model_size: Optional[str] = None) -> BaseTranscriber:
     """Factory creating or returning the cached transcription provider."""
     selected = (backend or settings.effective_backend).lower()
-    cache_key = f"{selected}:{model_size or 'default'}"
+    # Local models are keyed by the model really used, so naming the default does not load a second copy.
+    cache_key = f"{selected}:{model_size or (settings.LOCAL_WHISPER_MODEL if selected == 'local' else 'default')}"
 
     if cache_key in _TRANSCRIBER_CACHE:
         return _TRANSCRIBER_CACHE[cache_key]

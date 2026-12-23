@@ -28,7 +28,7 @@ for a check the change touches. Quote failures exactly.
 
 ## 4. Repository invariants
 
-- **Privacy**: raw audio and transcripts are never stored or logged outside the request.
+- **Privacy**: raw audio and transcripts are never stored or logged outside the request, except the local history and the opt-in test recordings of the HUD (Settings > Tests).
 - **Model downloads**: checksum verification, OS trust store TLS and safe tar extraction in `model_loader.py` stay intact; `model_checksums.py` only changes through `scripts/upload_models_to_r2.py` (see the `publish-model` skill).
 - **Engine URL**: the HUD reads `YAPPER_ENGINE_URL` (default `http://localhost:8000`) and falls back to `8089`; keep both working.
 - **Never committed**: model archives (`dist/*.tar.gz`), `.env`, API keys.

@@ -232,6 +232,16 @@ Scaling real-time duplex speech streaming to thousands of concurrent users requi
 
 ---
 
+## ✅ Implementation Status
+
+| Initiative | Shipped in the engine | Still research |
+| :--- | :--- | :--- |
+| **5. Speaker diarization** | One anonymous label per utterance on the WebSocket (`src/engine/diarization.py`), user-supplied model | Overlapping speech, diarization error rate on real meetings |
+| **8. Wake word** | Opt-in OpenWakeWord gate for the WebSocket and the HUD (`src/engine/wakeword.py`), user-supplied model | A trained, commercially usable "Hey Yapper" model; false-accept and power measurements |
+| **9. Context prompts** | Opt-in vocabulary and 128-word context window (`src/engine/context.py`) | Semantic chunking, measured WER change |
+
+---
+
 ## 📊 Research Prioritization Matrix
 
 | Initiative | Research Focus | Python Complexity | Academic / Portfolio Impact | Recommended Timeline |

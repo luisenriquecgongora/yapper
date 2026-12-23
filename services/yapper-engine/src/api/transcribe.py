@@ -4,11 +4,12 @@ import asyncio
 import io
 import logging
 import wave
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..config import settings
 from ..engine.pipeline import TranscriptionPipeline
+from ..engine.context import MAX_CONTEXT_CHARS, MAX_VOCABULARY_CHARS
 from .history import get_history_store
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ async def transcribe_audio_endpoint(
     denoise: bool = Query(default=True),
     model: Optional[str] = Query(default=None),
     save_history: bool = Query(default=True),
+    postprocess: Optional[Literal["auto", "off", "rules", "local_llm"]] = Query(default=None),
 ) -> Dict[str, Any]:
     """Transcribe an audio payload (WAV or 16-bit PCM) into clean text with conversational post-processing.
 
@@ -45,6 +47,8 @@ async def transcribe_audio_endpoint(
     - Multipart form-data with 'file' field
     """
     content_type = request.headers.get("content-type", "")
+    vocabulary = ""
+    context = ""
 
     # 1. Parse audio payload
     if "multipart/form-data" in content_type:
@@ -57,6 +61,10 @@ async def transcribe_audio_endpoint(
             model = str(form.get("model"))
         if language == "en" and "language" in form:
             language = str(form.get("language"))
+        vocabulary = str(form.get("vocabulary", ""))
+        context = str(form.get("context", ""))
+        if len(vocabulary) > MAX_VOCABULARY_CHARS or len(context) > MAX_CONTEXT_CHARS:
+            raise HTTPException(status_code=422, detail="Transcription hints exceed their length limit")
     else:
         raw_audio_bytes = await request.body()
 
@@ -74,6 +82,9 @@ async def transcribe_audio_endpoint(
             mode=mode,
             denoise=denoise,
             model=model,
+            postprocess=postprocess,
+            vocabulary=vocabulary,
+            context=context,
         )
     except Exception as exc:
         logger.error("Transcription execution error: %s", exc)

@@ -14,6 +14,8 @@ MIN_PCM_BYTES = 8000  # Minimum ~0.25s of audio to process
 # Engine HTTP endpoint
 ENGINE_HTTP_URL = os.environ.get("YAPPER_ENGINE_URL", "http://localhost:8000")
 FALLBACK_HTTP_URL = "http://localhost:8089"
+ENGINE_HTTP_CONNECT_TIMEOUT = 1.5
+ENGINE_HTTP_TIMEOUT = float(os.environ.get("YAPPER_HTTP_TIMEOUT", "25.0"))
 
 # User persistent settings & history paths
 SETTINGS_DIR = Path.home() / ".cache" / "yapper"

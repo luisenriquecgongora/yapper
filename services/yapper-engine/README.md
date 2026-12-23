@@ -203,6 +203,118 @@ Once launched, press **`Alt+Space`** anywhere in Windows (VS Code, Notion, Slack
 
 ---
 
+### ✍️ Transcript Post-Processing (`POSTPROCESS_MODE`)
+
+Speech-to-text writes down what was said, filler and false starts included. Post-processing turns
+that into text that reads as sensible sentences. A small language model does this best, but it costs
+about **1 GB of extra RAM**, so it is **off unless you opt in**.
+
+| `POSTPROCESS_MODE` | What runs | Extra RAM | Network |
+| :--- | :--- | :---: | :--- |
+| `auto` (default) | Cloud LLM when the cloud backend has a key, otherwise the rules | none locally | cloud only with a key |
+| `off` | Nothing: the raw transcript | none | none |
+| `rules` | Regex cleanup: fillers, "X, actually Y" corrections, capital letter, "?" or "." at the end | <5 MB | none |
+| `local_llm` | A small LLM through SyntheticBrain, or Ollama directly | none if another app loaded the model, else ~1-3 GB in Ollama | localhost only |
+
+Turn it on with `POSTPROCESS_MODE=local_llm`. Where the request goes:
+
+- **SyntheticBrain, when it runs** (`POSTPROCESS_LLM_PROVIDER=auto`, the default). SyntheticBrain is the local model
+  manager shared by Yapper, Emiliano and other apps. Yapper sends cleanup to its gateway
+  (`SYNTHETICBRAIN_URL`, default `http://127.0.0.1:11436`) and uses **the model active in SyntheticBrain**, so all
+  apps share one loaded model. The token is read from the file the SyntheticBrain app writes
+  (`%APPDATA%\com.plaatoos.brainito\api_token` on Windows) unless `SYNTHETICBRAIN_TOKEN` is set. While
+  SyntheticBrain runs, Yapper never calls Ollama directly: a direct call with other settings would make Ollama
+  load a second copy of the model.
+- **Ollama directly, when SyntheticBrain is not running.** Yapper then shares models itself: it uses a model
+  another app already loaded (`/api/ps`), else `POSTPROCESS_LLM_MODEL` if downloaded, else the smallest
+  downloaded model. Embedding models are skipped. `POSTPROCESS_LLM_SHARE_LOADED=false` always uses
+  `POSTPROCESS_LLM_MODEL`.
+
+```bash
+POSTPROCESS_MODE=local_llm python -m src.main     # SyntheticBrain or Ollama must be running
+ollama pull qwen2.5:1.5b                          # only without SyntheticBrain and with no model downloaded
+```
+
+- **Licenses are checked.** Before using a model, Yapper reads its license from the model server
+  (`/api/show`) and refuses research-only or non-commercial ones. On this machine that is
+  `qwen2.5-coder:3b` (Qwen Research License); `llama3.2:3b` (Llama 3.2 Community License) and
+  `qwen2.5-coder:7b` (Apache 2.0) are allowed. If SyntheticBrain's active model is refused, the rules run:
+  activate another model in SyntheticBrain. `POSTPROCESS_LLM_COMMERCIAL_ONLY=false` turns the check off.
+- **RAM is only held while you dictate**: the model lives in the Ollama process, not the engine, and
+  Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Through SyntheticBrain, `llama3.2:3b` takes
+  2.9 GB at SyntheticBrain's 8,192-token context on a 4 GB GTX 1650. Ollama reports models wherever
+  `OLLAMA_MODELS` stores them, an external drive included; if that drive is unplugged, the rules run.
+- **A cold model loads in the background.** Loading can take half a minute (31 s for `llama3.2:3b` on a
+  GTX 1650). A request that waits longer than `POSTPROCESS_LLM_TIMEOUT` (10 s) gets the rule cleanup,
+  and the engine finishes loading the model in the background so the next utterances take 1 to 2 s.
+- **It cannot make things worse**: the transcript is passed in `<transcript>` tags with an instruction
+  never to answer it. A reply is discarded for the rule cleanup when it grows too much, reuses under
+  half of the spoken words, or adds more than 2 new words (or a quarter of the reply), digits and
+  "gonna"-style forms aside. This caught a live case where a model answered "what time is the meeting
+  tomorrow" with an invented "the meeting is scheduled for 2 PM tomorrow".
+- `GET /health` reports the active mode as `postprocess`. The desktop HUD's in-process fallback reads
+  the same setting.
+
+### Desktop cleanup controls
+
+HUD Settings > Cleanup offers Automatic, Off, Offline rules, and Local (SyntheticBrain / Ollama).
+The selection persists and applies per transcription, including the HUD's local fallback.
+Automatic leaves the choice to the server that answers (the engine's `POSTPROCESS_MODE`, or the cloud
+gateway on port 8089) and may use a configured cloud provider; Local uses the shared gateway or Ollama and falls
+back to rules when cleanup is unavailable. The Settings status label probes availability without
+sending transcript text or loading a model.
+
+HTTP clients can pass `postprocess=auto|off|rules|local_llm` to `POST /api/transcribe`.
+Omitting it preserves `POSTPROCESS_MODE`. `GET /health` advertises `cleanup_modes`;
+`GET /api/cleanup-status?mode=local_llm` returns a credential-free availability label.
+Update both engine and HUD together: the HUD skips older engines that cannot honor the choice.
+
+SyntheticBrain was called Brainito before. Its gateway still reports `brainito` and keeps its data under
+`com.plaatoos.brainito`, and Yapper still accepts the old `BRAINITO_*` settings and
+`POSTPROCESS_LLM_PROVIDER=brainito`. When both names are set, the new one wins.
+
+### 🗣️ Vocabulary, Context, Wake Word and Speaker Labels
+
+All four are off by default.
+
+| Feature | Desktop HUD | `POST /api/transcribe` (multipart form) | WebSocket |
+| :--- | :--- | :--- | :--- |
+| Custom vocabulary (512 characters) | Settings > Custom vocabulary | `vocabulary` field | `CONFIG` message, `vocabulary` |
+| Recent words as context | Settings > Remember recent words | `context` field (1,024 characters) | `?context_enabled=true` or `CONFIG` |
+| Wake word | Settings > Hands-free microphone | - | `?wake_word=true` |
+| Speaker labels | - | - | `?diarize=true` |
+
+- **Vocabulary and context** are passed to Whisper as its prompt, so they are hints, not guarantees. With a
+  cloud backend they are sent to that provider. Vocabulary is never accepted in a URL, because URLs end up
+  in access logs. The HUD saves the vocabulary; context stays in memory (last 128 words) and is cleared by
+  a reset, a language, model or vocabulary change, or closing the connection.
+- **Wake word**: audio before the wake word is dropped and never transcribed. After it, you have 5 seconds to
+  start speaking; a pause right after the wake word does not end the utterance. In the HUD, a manual recording
+  turns hands-free off.
+- **Speaker labels** (`SPEAKER_01`, ...) are anonymous, one per utterance, and forgotten when the connection
+  closes. Utterances under 1 second, or beyond `DIARIZATION_MAX_SPEAKERS` voices, get `null`. Overlapping
+  speakers are not separated.
+
+The wake word and speaker labels need extra packages and model files that you supply; Yapper never downloads them:
+
+```bash
+uv pip install -r requirements-voice.txt
+```
+
+| Setting | File |
+| :--- | :--- |
+| `WAKEWORD_MODEL_PATH` | An OpenWakeWord `.onnx` wake-phrase model |
+| `WAKEWORD_MELSPEC_PATH`, `WAKEWORD_EMBEDDING_PATH` | OpenWakeWord's `melspectrogram.onnx` and `embedding_model.onnx` |
+| `DIARIZATION_MODEL_PATH` | A sherpa-onnx speaker embedding `.onnx` model |
+
+> **License:** OpenWakeWord's code is Apache 2.0, but its pre-trained models are CC BY-NC-SA 4.0
+> (non-commercial). Check the license of every model file before using it commercially.
+
+The packaged Windows and macOS releases do not include these optional packages, so hands-free mode currently
+needs a source checkout.
+
+---
+
 ## 📡 API Specification
 
 ### 1. Health Probe (`GET /health`)
@@ -212,6 +324,8 @@ Once launched, press **`Alt+Space`** anywhere in Windows (VS Code, Notion, Slack
   "status": "ok",
   "uptime_seconds": 128.45,
   "backend": "local",
+  "postprocess": "auto",
+  "cleanup_modes": ["auto", "off", "rules", "local_llm"],
   "sample_rate": 16000,
   "memory_rss_mb": 42.18
 }
@@ -226,13 +340,15 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 - Query Parameters:
   - `language`: Target speech language code (`en`, `es`, `fr`, etc.). Default: `en`.
   - `mode`: `"flow"` (cleaned text), `"raw"` (raw ASR), or `"action"` (JSON schema extraction).
+  - `context_enabled`, `wake_word`, `diarize`: `true` turns the feature on. Default: `false`.
 
 #### Protocol
 - **Binary Frames (`bytes`)**: Continuous 16kHz 16-bit mono signed PCM chunks.
 - **Text Frames (`JSON`)**:
-  - `{"type": "CONFIG", "language": "es", "mode": "flow"}`: Update session properties dynamically.
+  - `{"type": "CONFIG", "language": "es", "mode": "flow"}`: Update session properties dynamically. Also accepts `vocabulary` and `context_enabled`.
   - `{"type": "FLUSH"}`: Force immediate transcription of currently buffered audio.
-  - `{"type": "RESET"}`: Clear in-memory buffer without processing.
+  - `{"type": "RESET"}`: Clear the audio buffer, context and speaker labels without processing.
+- **Wake word events** (only with `wake_word=true`): `{"type": "WAKE"}` when it is heard, `{"type": "SLEEP"}` when no speech followed.
 
 #### Outgoing Result Message (`JSON`)
 ```json
@@ -244,6 +360,7 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
   "duration_ms": 138
 }
 ```
+With `diarize=true` the message also has `"speaker"`: `"SPEAKER_01"`, or `null` when unknown.
 
 ---
 
@@ -258,10 +375,25 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | `GROQ_MODEL` | `str` | `"whisper-large-v3"` | Groq Whisper model |
 | `API_BASE_URL` | `str` | `""` | Custom OpenAI-compatible URL (e.g. `http://localhost:8080/v1`) |
 | `API_KEY` | `str` | `""` | Auth key for custom OpenAI-compatible endpoint |
+| `POSTPROCESS_MODE` | `str` | `"auto"` | Text cleanup: `"auto"`, `"off"`, `"rules"`, `"local_llm"` (opt-in, ~1 GB RAM) |
+| `POSTPROCESS_LLM_PROVIDER` | `str` | `"auto"` | `"auto"` (SyntheticBrain when running, else Ollama), `"syntheticbrain"` (alias `"brainito"`), `"ollama"` |
+| `SYNTHETICBRAIN_URL` | `str` | `"http://127.0.0.1:11436"` | SyntheticBrain gateway, the shared local model manager |
+| `SYNTHETICBRAIN_TOKEN` | `str` | `""` | SyntheticBrain token; empty reads the SyntheticBrain app's `api_token` file |
+| `SYNTHETICBRAIN_TOKEN_FILE` | `str` | `""` | Path of that file, if not in the SyntheticBrain app-data folder |
+| `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Ollama (OpenAI-compatible) for `local_llm` without SyntheticBrain |
+| `POSTPROCESS_LLM_MODEL` | `str` | `"qwen2.5:1.5b"` | Model name on that server |
+| `POSTPROCESS_LLM_SHARE_LOADED` | `bool` | `true` | Reuse a model another app already loaded in Ollama instead of loading a second |
+| `POSTPROCESS_LLM_COMMERCIAL_ONLY` | `bool` | `true` | Refuse models whose license is research-only or non-commercial |
+| `POSTPROCESS_LLM_TIMEOUT` | `float` | `10.0` | Seconds before falling back to the rules |
 | `LOCAL_WHISPER_MODEL` | `str` | `"tiny.en"` | Faster-Whisper local model size |
 | `LOCAL_WHISPER_DEVICE` | `str` | `"cpu"` | CTranslate2 device (`"cpu"` or `"cuda"`) |
 | `VAD_THRESHOLD` | `float` | `0.5` | Silero VAD speech probability threshold |
 | `VAD_SILENCE_DURATION_MS` | `int` | `400` | Trailing silence ms before utterance flush |
+| `WAKEWORD_MODEL_PATH`, `WAKEWORD_MELSPEC_PATH`, `WAKEWORD_EMBEDDING_PATH` | `str` | `""` | Local OpenWakeWord files, all three required for the wake word |
+| `WAKEWORD_THRESHOLD` | `float` | `0.5` | Wake-word score needed to start listening |
+| `DIARIZATION_MODEL_PATH` | `str` | `""` | Local speaker embedding model for speaker labels |
+| `DIARIZATION_THRESHOLD` | `float` | `0.6` | Similarity needed to count as the same speaker |
+| `DIARIZATION_MAX_SPEAKERS` | `int` | `8` | Most speakers labelled per connection |
 | `SAMPLE_RATE` | `int` | `16000` | Audio sampling frequency in Hz |
 | `PORT` | `int` | `8000` | Server HTTP & WebSocket port |
 
@@ -282,7 +414,7 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | **Faster-Whisper Large v3** | CTranslate2 `large-v3-turbo` | 809M | **1.6 GB** | ~2.5 GB VRAM | SOTA WER; recommended with CUDA / MPS |
 | **Speech Cleaner (Regex Heuristics)**| Native Python Engine (`src/engine/formatter.py`) | N/A | **0 MB** | <5 MB RAM | Strips fillers & repairs stutter deterministic rules |
 | **Speech Cleaner (Cloud LLM)** | Groq `llama-3.1-8b` / OpenAI `gpt-4o-mini` | Remote | **0 MB** | ~0 MB | Sub-100ms conversational formatting pass |
-| **Speech Cleaner (Local SLM)** | vLLM / Ollama (`qwen2.5:0.5b` or `llama3.2:1b`) | 0.5B–1B | **400 MB–1.1 GB**| ~0.8 GB–1.5 GB | Fully offline local conversational repair |
+| **Speech Cleaner (Local SLM)** | Ollama / llama.cpp (`qwen2.5:1.5b` default, `qwen2.5:0.5b`) | 0.5B–1.5B | **400 MB–1 GB**| ~0.5 GB–1.2 GB | Opt-in with `POSTPROCESS_MODE=local_llm`; held in the LLM server, unloaded when idle |
 
 ### Container Runtime Profiles
 

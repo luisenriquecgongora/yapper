@@ -6,8 +6,13 @@ speak naturally, and Yapper will transcribe, clean, and type the text directly
 wherever your cursor/mouse is focused.
 """
 
+import os
 import sys
 from pathlib import Path
+
+# numpy's math library reserves about 30 MB per CPU core when it loads; the HUD does no heavy math with it.
+# Must be set before anything imports numpy. The speech model has its own threads and is not affected.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 # Ensure package directory is on pythonpath for direct script launches
 current_dir = Path(__file__).resolve().parent

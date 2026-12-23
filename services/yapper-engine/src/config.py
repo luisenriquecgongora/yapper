@@ -5,7 +5,7 @@ OpenAI, Groq, or any OpenAI-compatible API (Together, Fireworks, vLLM, Ollama).
 """
 
 from typing import List, Literal, Optional
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,6 +77,65 @@ class Settings(BaseSettings):
         description="Model identifier for Groq Flow cleanup post-processor",
     )
 
+    # Transcript post-processing ("make it make sense" cleanup after speech-to-text)
+    POSTPROCESS_MODE: Literal["auto", "off", "rules", "local_llm"] = Field(
+        default="auto",
+        description=(
+            "'auto' (cloud LLM when the cloud backend has a key, else rules), 'off' (raw text), "
+            "'rules' (offline regex only), 'local_llm' (opt-in local LLM server; needs ~1 GB extra RAM)"
+        ),
+    )
+    POSTPROCESS_LLM_PROVIDER: Literal["auto", "syntheticbrain", "brainito", "ollama"] = Field(
+        default="auto",
+        description=(
+            "Local LLM for 'local_llm': 'auto' (SyntheticBrain when its gateway runs, else Ollama), "
+            "'syntheticbrain' (legacy alias: 'brainito') or 'ollama' (only POSTPROCESS_LLM_URL)"
+        ),
+    )
+    BRAINITO_URL: str = Field(
+        validation_alias=AliasChoices("SYNTHETICBRAIN_URL", "BRAINITO_URL"),
+        default="http://127.0.0.1:11436",
+        description="SyntheticBrain gateway, the local model manager shared by Yapper, Emiliano and other apps",
+    )
+    BRAINITO_TOKEN: str = Field(
+        validation_alias=AliasChoices("SYNTHETICBRAIN_TOKEN", "BRAINITO_TOKEN"),
+        default="",
+        description="SyntheticBrain gateway token; empty reads the token file the SyntheticBrain app writes",
+    )
+    BRAINITO_TOKEN_FILE: str = Field(
+        validation_alias=AliasChoices("SYNTHETICBRAIN_TOKEN_FILE", "BRAINITO_TOKEN_FILE"),
+        default="",
+        description="Path of SyntheticBrain's api_token file; empty uses the SyntheticBrain app-data folder",
+    )
+    POSTPROCESS_LLM_URL: str = Field(
+        default="http://localhost:11434/v1",
+        description="OpenAI-compatible base URL of the local LLM server for 'local_llm' (Ollama by default)",
+    )
+    POSTPROCESS_LLM_MODEL: str = Field(
+        default="qwen2.5:1.5b",
+        description="Model name on the local LLM server used by 'local_llm'",
+    )
+    POSTPROCESS_LLM_SHARE_LOADED: bool = Field(
+        default=True,
+        description=(
+            "In 'local_llm' mode, use a model another app already loaded in Ollama instead of loading a "
+            "second one (no extra RAM); also use any downloaded model if POSTPROCESS_LLM_MODEL is missing"
+        ),
+    )
+    POSTPROCESS_LLM_COMMERCIAL_ONLY: bool = Field(
+        default=True,
+        description=(
+            "In 'local_llm' mode, never use a model whose license is research-only or non-commercial "
+            "(read from the model server); the rules run instead"
+        ),
+    )
+    POSTPROCESS_LLM_TIMEOUT: float = Field(
+        default=10.0,
+        gt=0.0,
+        le=120.0,
+        description="Seconds to wait for the local LLM before falling back to rules",
+    )
+
     # Local Faster-Whisper configuration (Zero-cloud fallback)
     LOCAL_WHISPER_MODEL: str = Field(
         default="tiny.en",
@@ -110,6 +169,15 @@ class Settings(BaseSettings):
         default="",
         description="Optional local filesystem path to silero_vad.onnx model",
     )
+
+    # Optional wake word and speaker labels (requirements-voice.txt; models are never downloaded)
+    WAKEWORD_MODEL_PATH: str = Field(default="", description="Local OpenWakeWord ONNX wake-phrase model")
+    WAKEWORD_MELSPEC_PATH: str = Field(default="", description="Local OpenWakeWord melspectrogram.onnx")
+    WAKEWORD_EMBEDDING_PATH: str = Field(default="", description="Local OpenWakeWord embedding_model.onnx")
+    WAKEWORD_THRESHOLD: float = Field(default=0.5, gt=0.0, le=1.0)
+    DIARIZATION_MODEL_PATH: str = Field(default="", description="Local sherpa-onnx speaker embedding model")
+    DIARIZATION_THRESHOLD: float = Field(default=0.6, gt=0.0, le=1.0)
+    DIARIZATION_MAX_SPEAKERS: int = Field(default=8, ge=1, le=32)
 
     # Security & CORS
     CORS_ORIGINS: List[str] = Field(

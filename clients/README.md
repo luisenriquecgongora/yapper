@@ -159,3 +159,45 @@ Example:
 set YAPPER_ENGINE_URL=http://localhost:8000
 python clients/desktop_hud.py
 ```
+
+## Settings tabs
+
+Click the gear icon on the pill:
+
+| Tab | What you set there |
+| :--- | :--- |
+| **Speech** | Whisper model, spoken language, and the folder speech models are downloaded to |
+| **Cleanup** | How the text is tidied before typing, and a button that opens SyntheticBrain |
+| **Words** | Names and terms Yapper should spell correctly, and recent words as context |
+| **Hands-free** | Wake-word dictation, and what is still missing to use it |
+| **Tests** | Off by default: keep real dictations to compare models on your own voice |
+
+There are two kinds of models, stored in different places:
+
+- **Speech models (Whisper)** turn your voice into text. Yapper downloads them to the folder on the Speech tab
+  (default `~/.cache/yapper/models`, or `YAPPER_CACHE_DIR`). After changing the folder, new downloads go there;
+  models already in the default folder stay where they are and keep working. A separately running engine
+  server uses its own `YAPPER_CACHE_DIR`.
+- **Cleanup models** rewrite the text and are used only when cleanup is set to Local. SyntheticBrain
+  downloads and stores them, and owns the active model: choosing one on the Cleanup tab switches it in
+  SyntheticBrain, for every app that uses its active model. The tab recommends one model, also
+  suggests others that fit this computer (marked untested unless we tried them), and can start a download there. Closing Yapper frees the model's
+  memory unless another app used it in the last 10 minutes. If Yapper cannot find the SyntheticBrain app, it asks once where it is.
+
+The title shows the cleanup model when cleanup is Local: **AI loading**, **AI ready** or **AI asleep** (freed after
+five idle minutes). You can record at any time; a text finished before the model is ready uses the offline rules.
+
+## Testing with your own voice
+
+With **Settings > Tests > Save my recordings for testing** on, each dictation is kept as a `.wav` file with a
+description next to it: what was heard, what was typed, and which models did it. In the history, such an
+entry has **Play** and **Correct**, and **More** shows what was heard and what cleaned it. Recordings stay in
+`~/.cache/yapper/test-recordings` (at most 500). Deleting a history entry deletes its recording; clearing the whole
+history does not: use **Delete all** on the Tests tab.
+
+```bash
+services/yapper-engine/.venv/Scripts/python scripts/eval_recordings.py --reference small.en --cleanup rules,qwen2.5:1.5b
+```
+
+This replays them through every downloaded speech model and the given cleanup models, and writes `report.md` next
+to the recordings. The report contains what you said: do not commit or share it.

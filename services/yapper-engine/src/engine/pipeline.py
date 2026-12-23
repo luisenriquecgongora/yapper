@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from ..config import settings
 from .dsp import SpectralDenoisingFilter
+from .context import build_prompt
 from .formatter import FlowFormatter
 from .hallucination import HallucinationGuard
 from .transcription import BaseTranscriber, get_transcriber
@@ -48,6 +49,7 @@ class TranscriptionPipeline:
         self._denoiser = SpectralDenoisingFilter(sample_rate=sample_rate)
         self._guard = HallucinationGuard()
         self._formatter = FlowFormatter()
+        self._cleanup_formatters: Dict[str, FlowFormatter] = {}
 
     async def process(
         self,
@@ -58,6 +60,9 @@ class TranscriptionPipeline:
         model: Optional[str] = None,
         action_schema: Optional[Dict[str, Any]] = None,
         transcriber: Optional[BaseTranscriber] = None,
+        postprocess: Optional[str] = None,
+        vocabulary: str = "",
+        context: str = "",
     ) -> PipelineResult:
         """Execute the end-to-end audio processing pipeline on raw 16kHz 16-bit PCM bytes."""
         t0 = time.perf_counter()
@@ -71,7 +76,10 @@ class TranscriptionPipeline:
 
         # 2. ASR Transcription
         active_transcriber = transcriber or get_transcriber(model_size=model)
-        raw_asr = await active_transcriber.transcribe(audio_pcm, language=language)
+        prompt = build_prompt(vocabulary, context)
+        raw_asr = await active_transcriber.transcribe(
+            audio_pcm, language=language, **({"prompt": prompt} if prompt else {}),
+        )
 
         # 3. Filter Autoregressive Hallucinations
         raw_text = self._guard.filter_transcript(raw_asr)
@@ -81,11 +89,20 @@ class TranscriptionPipeline:
         extracted_action: Optional[Dict[str, Any]] = None
 
         if raw_text:
+            formatter = self._formatter
+            if postprocess is not None:
+                if postprocess not in ("auto", "off", "rules", "local_llm"):
+                    raise ValueError("Invalid cleanup mode")
+                if postprocess not in self._cleanup_formatters:
+                    self._cleanup_formatters[postprocess] = FlowFormatter(mode=postprocess)
+                formatter = self._cleanup_formatters[postprocess]
             if mode == "flow":
-                formatted_text = await self._formatter.format_transcript(raw_text)
+                formatted_text = await formatter.format_transcript(
+                    raw_text, **({"vocabulary": vocabulary} if vocabulary else {}),
+                )
             elif mode == "action" and action_schema:
-                extracted_action = await self._formatter.extract_action(raw_text, action_schema)
-                formatted_text = await self._formatter.format_transcript(raw_text)
+                extracted_action = await formatter.extract_action(raw_text, action_schema)
+                formatted_text = await formatter.format_transcript(raw_text)
 
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 

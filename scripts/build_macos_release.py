@@ -42,6 +42,7 @@ def build_macos_release(version: str = "1.0.0") -> Path:
     launcher_script = """#!/bin/bash
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
+set -e
 
 echo "=================================================================="
 echo " 🎙️ Starting Yapper Voice HUD for macOS (Apple Silicon & Intel)"
@@ -53,10 +54,10 @@ if ! command -v python3 &> /dev/null; then
     exit 1
 fi
 
-# Ensure minimal required packages
-python3 -c "import sounddevice, pynput, requests, numpy" 2>/dev/null || {
-    echo "Installing audio & keyboard dependencies (one-time setup)..."
-    python3 -m pip install sounddevice pynput requests numpy --quiet
+# Ensure the HUD and its in-process engine can run, including local cleanup.
+python3 -c "import sounddevice, pynput, requests, numpy, faster_whisper, openai, httpx, pydantic_settings, truststore" 2>/dev/null || {
+    echo "Installing voice and cleanup dependencies (one-time setup)..."
+    python3 -m pip install -r clients/requirements.txt -r services/yapper-engine/requirements.txt --quiet
 }
 
 # Run Yapper Desktop HUD
@@ -103,6 +104,7 @@ HOW TO RUN ON MACOS:
         clients_dir = ROOT_DIR / "clients"
         for py_file in clients_dir.glob("*.py"):
             zipf.write(py_file, arcname=f"clients/{py_file.name}")
+        zipf.write(clients_dir / "requirements.txt", arcname="clients/requirements.txt")
 
         hud_dir = clients_dir / "hud"
         if hud_dir.is_dir():

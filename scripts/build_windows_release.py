@@ -1,6 +1,6 @@
 """Automated Windows Release Builder for Yapper Desktop HUD.
 
-Compiles clients/desktop_hud.py into a standalone Windows .exe using PyInstaller,
+Compiles clients/desktop_hud.py into a standalone Windows app folder using PyInstaller,
 generates a release ZIP package with launcher, computes SHA-256 checksums,
 and outputs version.json manifest for Cloudflare R2 distribution.
 
@@ -57,9 +57,13 @@ def build_release(version: str = "1.0.0") -> Path:
         "-m",
         "PyInstaller",
         "--noconsole",
-        "--onefile",
+        # A folder, not --onefile: a single file unpacks its 120+ MB on every launch, which took
+        # over a minute before the window appeared.
+        "--onedir",
         "--name",
         "Yapper",
+        "--paths",
+        str(ROOT_DIR / "services" / "yapper-engine"),
         "--icon",
         str(ICON_FILE),
         "--add-data",
@@ -69,6 +73,12 @@ def build_release(version: str = "1.0.0") -> Path:
         "sounddevice",
         "--collect-all",
         "pynput",
+        "--collect-all",
+        "faster_whisper",
+        "--collect-all",
+        "ctranslate2",
+        "--hidden-import",
+        "src.engine.cleanup",
         "--hidden-import",
         "requests",
         "--hidden-import",
@@ -87,13 +97,14 @@ def build_release(version: str = "1.0.0") -> Path:
     if res.returncode != 0:
         raise RuntimeError(f"PyInstaller build failed with exit code {res.returncode}")
 
-    exe_path = DIST_DIR / "Yapper.exe"
+    app_dir = DIST_DIR / "Yapper"
+    exe_path = app_dir / "Yapper.exe"
     if not exe_path.exists():
         raise FileNotFoundError(f"Expected binary not found at: {exe_path}")
 
-    exe_size_mb = exe_path.stat().st_size / (1024 * 1024)
+    app_size_mb = sum(f.stat().st_size for f in app_dir.rglob("*") if f.is_file()) / (1024 * 1024)
     exe_sha256 = compute_sha256(exe_path)
-    logger.info("✅ Compiled standalone executable: %s (%0.2f MB)", exe_path.name, exe_size_mb)
+    logger.info("✅ Compiled standalone app folder: %s (%0.2f MB)", app_dir.name, app_size_mb)
     logger.info("SHA256: %s", exe_sha256)
 
     # 2. Package into versioned release ZIP
@@ -102,7 +113,9 @@ def build_release(version: str = "1.0.0") -> Path:
     logger.info("Packaging into portable archive: %s...", zip_name)
 
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        zipf.write(exe_path, arcname="Yapper.exe")
+        for file in sorted(app_dir.rglob("*")):
+            if file.is_file():
+                zipf.write(file, arcname=file.relative_to(DIST_DIR).as_posix())
 
         # Include README instructions
         readme_content = (
@@ -110,7 +123,8 @@ def build_release(version: str = "1.0.0") -> Path:
             f" 🎙️ YAPPER DESKTOP (v{version})\n"
             "==================================================================\n"
             "HOW TO USE:\n"
-            "1. Double-click Yapper.exe to launch.\n"
+            "1. Extract the whole ZIP, then double-click Yapper.exe in the Yapper folder.\n"
+            "   Keep Yapper.exe next to its _internal folder; for the desktop, make a shortcut to it.\n"
             "2. The floating paper pill will appear in the top-right corner.\n"
             "3. Click your cursor into ANY app (VS Code, Notion, Slack, Word, Chrome).\n"
             "4. Click the red orb or press Ctrl+Shift+Space to start speaking.\n"
@@ -118,7 +132,7 @@ def build_release(version: str = "1.0.0") -> Path:
             "6. Drag the pill anywhere on your screen.\n"
             "==================================================================\n"
         )
-        zipf.writestr("README.txt", readme_content)
+        zipf.writestr("Yapper/README.txt", readme_content)
 
     zip_size_mb = zip_path.stat().st_size / (1024 * 1024)
     zip_sha256 = compute_sha256(zip_path)
@@ -132,7 +146,7 @@ def build_release(version: str = "1.0.0") -> Path:
         "release_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "platforms": {
             "windows-x64": {
-                "binary": "Yapper.exe",
+                "binary": "Yapper/Yapper.exe",
                 "binary_sha256": exe_sha256,
                 "zip": zip_name,
                 "zip_sha256": zip_sha256,
@@ -140,7 +154,7 @@ def build_release(version: str = "1.0.0") -> Path:
                 "latest_url": "https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev/yapper/latest/Yapper-windows-x64.zip",
             }
         },
-        "changelog": f"Release v{version}: Tactile voice orb record button, live hotkey telemetry, and zero duplicate HUD text.",
+        "changelog": f"Release v{version}: Tabbed settings, optional AI cleanup with SyntheticBrain, custom vocabulary, and history you can play and correct.",
     }
 
     manifest_path = DIST_DIR / "version.json"
