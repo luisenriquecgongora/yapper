@@ -15,7 +15,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..config import settings
-from .local_llm import LocalLLMTarget, resolve_local_target
+from .local_llm import CALLER_NAME, LocalLLMTarget, resolve_local_target
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +213,7 @@ class FlowFormatter:
                 base_url=target.base_url,
                 timeout=settings.POSTPROCESS_LLM_TIMEOUT,
                 max_retries=0,
+                default_headers={"Referer": CALLER_NAME},
             )
         return self._local_clients[key]
 

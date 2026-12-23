@@ -1,0 +1,112 @@
+"""The cleanup model list and the active model, both owned by SyntheticBrain.
+
+Yapper keeps no copy of either: it asks the gateway, and a choice made in Yapper is a request to the gateway
+to make that model active. Every app that uses the active model therefore sees the same one.
+"""
+
+import time
+from dataclasses import dataclass
+from typing import List
+
+import httpx
+
+from ..config import settings
+from . import local_llm
+
+
+# Another app that used the model this recently is likely to want it again.
+IN_USE_SECONDS = 600
+
+
+class SharedModelsError(Exception):
+    """The gateway could not list or switch models; the message is fit to show to the user."""
+
+
+@dataclass(frozen=True)
+class SharedModels:
+    active: str
+    usable: List[str]
+    # Installed, but the license forbids commercial use (see POSTPROCESS_LLM_COMMERCIAL_ONLY).
+    blocked: List[str]
+
+
+def _client() -> httpx.AsyncClient:
+    token = local_llm.brainito_token()
+    if not token:
+        raise SharedModelsError("SyntheticBrain has not been set up on this computer yet.")
+    return httpx.AsyncClient(
+        base_url=settings.BRAINITO_URL.rstrip("/"), timeout=30.0, headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+async def _allowed(model: str) -> bool:
+    base_url = settings.BRAINITO_URL.rstrip("/")
+    headers = {"Authorization": f"Bearer {local_llm.brainito_token()}"}
+    return await local_llm.model_allowed(f"{base_url}/ollama", model, headers=headers)
+
+
+async def list_shared_models() -> SharedModels:
+    """Chat models installed in SyntheticBrain, and which one is active."""
+    async with _client() as http:
+        try:
+            response = await http.get("/api/models")
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SharedModelsError("SyntheticBrain is not running. Open it to see your models.") from exc
+    if not data.get("provider_running", True):
+        raise SharedModelsError("SyntheticBrain is open, but its model engine (Ollama) is stopped. Start it there.")
+    names = sorted(str(entry["name"]) for entry in data.get("installed", []) if local_llm.is_chat_model(entry))
+    usable, blocked = [], []
+    for name in names:
+        (usable if await _allowed(name) else blocked).append(name)
+    return SharedModels(active=str(data.get("active") or ""), usable=usable, blocked=blocked)
+
+
+async def activate_shared_model(model: str) -> str:
+    """Make ``model`` the active one in SyntheticBrain, for every app that uses it; returns the active model."""
+    if not await _allowed(model):
+        raise SharedModelsError(f"{model} may not be used commercially, so Yapper does not use it.")
+    async with _client() as http:
+        try:
+            response = await http.post("/api/models/activate", json={"model": model})
+            response.raise_for_status()
+            active = str(response.json().get("active") or "")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SharedModelsError("SyntheticBrain did not switch the model. Is it running?") from exc
+    local_llm.forget_active_model()
+    return active
+
+
+async def release_if_unused() -> str:
+    """Free the memory of the cleanup model Yapper used, unless another app uses it; returns its name or "".
+
+    Called when Yapper closes. Any doubt (no record of Yapper using it, another caller, a request in
+    progress, a model loaded by hand) leaves it loaded: Ollama then frees it after its own idle time.
+    """
+    since = time.time() - IN_USE_SECONDS
+    async with _client() as http:
+        runs = (await http.get("/api/history", params={"page_size": 100})).raise_for_status().json()["items"]
+        events = (await http.get("/api/events/recent", params={"limit": 50})).raise_for_status().json()["events"]
+        recent = [run for run in runs if run["created_at"] >= since]
+        ours = [run for run in recent if run["origin"] == local_llm.CALLER_NAME]
+        if not ours:
+            return ""
+        model = ours[0]["resolved_model"]
+        if any(run["resolved_model"] == model and run["origin"] != local_llm.CALLER_NAME for run in recent):
+            return ""
+        our_requests = {run["request_id"] for run in ours}
+        our_requests |= {
+            event["data"].get("request_id") for event in events if event["data"].get("origin") == local_llm.CALLER_NAME
+        }
+        for event in events:
+            data = event["data"]
+            about_model = model in (data.get("resolved_model"), data.get("model"))
+            switched = event["type"] == "model_activated"
+            if about_model and event["ts"] >= since and not switched and data.get("request_id") not in our_requests:
+                return ""
+        loaded = (await http.get("/ollama/api/ps")).raise_for_status().json().get("models", [])
+        if model not in [entry.get("name") for entry in loaded]:
+            return ""
+        (await http.post("/api/models/unload", json={"name": model})).raise_for_status()
+    return model

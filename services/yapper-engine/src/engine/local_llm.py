@@ -39,6 +39,9 @@ _brainito_cache: Dict[str, Tuple[float, Optional[str]]] = {}
 
 BRAINITO_APP_ID = "com.plaatoos.brainito"
 
+# How Yapper appears in SyntheticBrain's run history, which labels a caller by its Referer.
+CALLER_NAME = "yapper"
+
 
 @dataclass(frozen=True)
 class LocalLLMTarget:
@@ -84,7 +87,7 @@ def native_base_url(openai_base_url: str) -> str:
     return url[: -len("/v1")] if url.endswith("/v1") else url
 
 
-def _is_chat_model(entry: Dict[str, Any]) -> bool:
+def is_chat_model(entry: Dict[str, Any]) -> bool:
     """True for a model that can chat; embedding models are listed by Ollama too."""
     name = str(entry.get("name") or entry.get("model") or "").lower()
     family = str((entry.get("details") or {}).get("family") or "").lower()
@@ -105,7 +108,7 @@ def choose_shared_model(
     downloaded model; else the configured name (the request then fails over to the rules).
     """
     for pool in (loaded, installed):
-        chat_models = sorted((m for m in pool if _is_chat_model(m)), key=lambda m: m.get("size") or 0)
+        chat_models = sorted((m for m in pool if is_chat_model(m)), key=lambda m: m.get("size") or 0)
         names = [_model_name(m) for m in chat_models]
         if configured in names:
             return configured
@@ -181,6 +184,11 @@ async def pick_local_model(configured: str) -> Optional[str]:
     if chosen != configured:
         logger.info("Post-processing with %s, which is already available, instead of %s", chosen, configured)
     return chosen
+
+
+def forget_active_model() -> None:
+    """Ask the gateway again on the next cleanup, after the active model was changed."""
+    _brainito_cache.clear()
 
 
 async def _brainito_running(base_url: str) -> bool:
