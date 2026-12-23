@@ -160,10 +160,18 @@ class LocalFasterWhisperTranscriber(BaseTranscriber):
 _TRANSCRIBER_CACHE: dict = {}
 
 
+def release_other_local_models(keep: str) -> None:
+    """Free every local Whisper model except ``keep``; one still transcribing is freed when it finishes."""
+    for key in [k for k in _TRANSCRIBER_CACHE if k.startswith("local:") and k != f"local:{keep}"]:
+        del _TRANSCRIBER_CACHE[key]
+        logger.info("Freed speech model %s", key.removeprefix("local:"))
+
+
 def get_transcriber(backend: Optional[str] = None, model_size: Optional[str] = None) -> BaseTranscriber:
     """Factory creating or returning the cached transcription provider."""
     selected = (backend or settings.effective_backend).lower()
-    cache_key = f"{selected}:{model_size or 'default'}"
+    # Local models are keyed by the model really used, so naming the default does not load a second copy.
+    cache_key = f"{selected}:{model_size or (settings.LOCAL_WHISPER_MODEL if selected == 'local' else 'default')}"
 
     if cache_key in _TRANSCRIBER_CACHE:
         return _TRANSCRIBER_CACHE[cache_key]

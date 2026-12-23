@@ -2263,7 +2263,7 @@ class YapperDesktopHUD:
                 if engine_path not in sys.path:
                     sys.path.insert(0, engine_path)
                 from src.engine.model_loader import ensure_model_ready
-                from src.engine.transcription import get_transcriber
+                from src.engine.transcription import get_transcriber, release_other_local_models
 
                 def _prog(pct, msg):
                     self._run_on_ui(lambda: self.status_label.config(text=f"{msg}"))
@@ -2272,6 +2272,7 @@ class YapperDesktopHUD:
                 transcriber = get_transcriber(model_size=target_model)
                 if hasattr(transcriber, "_get_model"):
                     transcriber._get_model()
+                release_other_local_models(keep=target_model)
 
                 def _on_ready():
                     self._set_model_ready()
