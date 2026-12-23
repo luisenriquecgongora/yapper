@@ -36,6 +36,7 @@ from .config import (
     SETTINGS_DIR,
     SETTINGS_FILE,
     THEME,
+    VERSION,
     WINDOWS_APP_USER_MODEL_ID,
     get_asset_path,
 )
@@ -155,6 +156,7 @@ class YapperDesktopHUD:
         self.ai_state = ""  # cleanup model: "loading", "ready", "asleep", "unavailable" or "" when not used
         self._ai_loading_since = 0.0
         self._ai_ready_generation = 0
+        self._stop_pending = False  # stop was pressed; the end of the last word is still arriving
         self._idle_notice = ""
         self._samples_delete_confirm = False
         self.models_folder = str(saved.get("models_dir") or "")
@@ -533,7 +535,7 @@ class YapperDesktopHUD:
 
         hdr_lbl = tk.Label(
             header_frame,
-            text="SETTINGS",
+            text=f"SETTINGS  \u00b7  v{VERSION}",
             font=("Segoe UI", 8, "bold"),
             fg=THEME["text_subtle"],
             bg=THEME["bg_card"],
@@ -1662,9 +1664,17 @@ class YapperDesktopHUD:
         self.history_next_btn.pack(side="right")
         self.history_next_btn.bind("<Button-1>", lambda e: self._history_next_page())
 
+        # Play and Correct exist only for recorded dictations; without this line they just seem to be missing.
+        self.recordings_hint = tk.Label(
+            self.history_drawer, text="To play and correct dictations, turn on recordings \u203a",
+            font=("Segoe UI", 8, "bold"), fg=THEME["accent_red"], bg=THEME["bg_card"], cursor="hand2", anchor="w",
+        )
+        self.recordings_hint.bind("<Button-1>", lambda e: self._open_tests_tab())
+
         # 3. Scrollable Paginated Transcript List Container
         list_outer = tk.Frame(self.history_drawer, bg=THEME["bg_card"])
         list_outer.pack(fill="both", expand=True)
+        self._history_list_outer = list_outer
 
         self.history_canvas = tk.Canvas(list_outer, bg=THEME["bg_card"], highlightthickness=0)
         self.history_scrollbar = tk.Scrollbar(list_outer, orient="vertical", command=self.history_canvas.yview)
@@ -2402,9 +2412,17 @@ class YapperDesktopHUD:
         self.card.pack_configure(fill="x", expand=False)
         self.drawer_divider.pack(fill="x", side="top")
         self.history_drawer.pack(fill="both", expand=True, side="top")
+        if self.save_recordings:
+            self.recordings_hint.pack_forget()
+        else:
+            self.recordings_hint.pack(fill="x", pady=(0, 4), before=self._history_list_outer)
         cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
         self.root.geometry(f"{PILL_WIDTH}x{EXPANDED_HEIGHT}+{cur_x}+{cur_y}")
         self._refresh_history_view()
+
+    def _open_tests_tab(self) -> None:
+        self.open_settings()
+        self.show_settings_tab("Tests")
 
     def close_history(self) -> None:
         if not self.is_history_open:
@@ -2700,7 +2718,7 @@ class YapperDesktopHUD:
         self._pulse_tick()
 
     def _pulse_tick(self) -> None:
-        if not self.recorder.is_recording:
+        if not self.recorder.is_recording or self._stop_pending:
             return
         self._pulse_state = not self._pulse_state
         fill_col = THEME["accent_red_hover"] if self._pulse_state else THEME["accent_red"]
@@ -2711,6 +2729,7 @@ class YapperDesktopHUD:
     def cancel_recording(self) -> None:
         if not self.recorder.is_recording:
             return
+        self._stop_pending = False
         self.recorder.cancel()
         self.cancel_btn.pack_forget()
 
@@ -2721,6 +2740,18 @@ class YapperDesktopHUD:
         self.root.after(700, self._reset_ui_idle)
 
     def stop_recording(self) -> None:
+        """Stop after a short tail: what was said just before the key press has not arrived yet."""
+        if not self.recorder.is_recording or self._stop_pending:
+            return
+        self._stop_pending = True
+        self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_amber"], outline=THEME["accent_amber_border"])
+        self.title_label.config(text="Finishing...", fg=THEME["accent_amber"])
+        self.root.after(self.recorder.tail_ms(), self._finish_recording)
+
+    def _finish_recording(self) -> None:
+        if not self._stop_pending:
+            return
+        self._stop_pending = False
         if not self.recorder.is_recording:
             return
 

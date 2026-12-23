@@ -1,13 +1,17 @@
 """Release artifacts must support cleanup without a source checkout or running engine."""
 
 import importlib.util
+import re
 import subprocess
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[3]
+HUD_CONFIG = ROOT / "clients" / "hud" / "config.py"
 
 
 def load_builder(name):
@@ -30,7 +34,7 @@ def test_windows_bundle_includes_engine_and_local_inference(monkeypatch, tmp_pat
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(subprocess, "run", compile_stub)
-    archive = builder.build_release("1.0.4")
+    archive = builder.build_release(re.search(r'^VERSION = "(.+)"$', HUD_CONFIG.read_text(encoding="utf-8"), re.M)[1])
     assert captured[captured.index("--paths") + 1] == str(ROOT / "services" / "yapper-engine")
     assert "--onedir" in captured and "--onefile" not in captured  # one file unpacks on every launch
     assert "src.engine.cleanup" in captured
@@ -39,6 +43,13 @@ def test_windows_bundle_includes_engine_and_local_inference(monkeypatch, tmp_pat
     with zipfile.ZipFile(archive) as release:
         assert release.read("Yapper/Yapper.exe") == b"mock executable"
         assert release.read("Yapper/_internal/python311.dll") == b"mock library"
+
+
+def test_build_stops_when_the_app_would_show_another_version(monkeypatch, tmp_path):
+    builder = load_builder("build_windows_release")
+    monkeypatch.setattr(builder, "DIST_DIR", tmp_path)
+    with pytest.raises(SystemExit, match="VERSION"):
+        builder.build_release("0.0.1")
 
 
 def test_macos_archive_carries_engine_and_installable_requirements(monkeypatch, tmp_path):

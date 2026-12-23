@@ -55,6 +55,7 @@ def hud(_shared_hud):
     _shared_hud.recorder = MagicMock(is_recording=False)
     yield _shared_hud
     _shared_hud.recorder.is_recording = False
+    _shared_hud._stop_pending = False
     _shared_hud._reset_ui_idle()
     _shared_hud.close_history()
     _shared_hud.close_settings()
@@ -317,6 +318,56 @@ def test_history_card_with_a_recording_can_be_played_and_corrected(hud, monkeypa
     assert "I am testing live" in shown and "Typed: I am tasting light" in shown and "Heard: i am" in shown
 
 
+def test_history_says_how_to_get_play_and_correct(hud, monkeypatch):
+    monkeypatch.setattr(hud, "save_recordings", False)
+    hud.open_history()
+    hud.root.update()
+    assert hud.recordings_hint.winfo_ismapped()
+    hud._open_tests_tab()
+    hud.root.update()
+    assert not hud.is_history_open and hud.settings_pages["Tests"].winfo_ismapped()
+    monkeypatch.setattr(hud, "save_recordings", True)
+    hud.open_history()
+    hud.root.update()
+    assert not hud.recordings_hint.winfo_ismapped()
+
+
+def test_stop_keeps_listening_until_the_last_word_has_arrived(hud, monkeypatch):
+    monkeypatch.setattr(hud, "_process_pipeline", lambda *args: None)
+    hud.recorder = MagicMock(is_recording=True)
+    hud.recorder.tail_ms.return_value = 150
+    hud.recorder.stop.return_value = (b"wav", b"pcm")
+    hud.stop_recording()
+    hud.stop_recording()  # an impatient second press changes nothing
+    hud.root.update()
+    hud.recorder.stop.assert_not_called()
+    assert hud.title_label.cget("text") == "Finishing..."
+    _wait_for(hud, lambda: hud._is_inking)
+    hud.recorder.stop.assert_called_once()
+
+
+def test_cancel_during_the_tail_discards_the_recording(hud):
+    hud.recorder = MagicMock(is_recording=True)
+    hud.recorder.tail_ms.return_value = 0
+    hud.recorder.cancel.side_effect = lambda: setattr(hud.recorder, "is_recording", False)
+    hud.stop_recording()
+    hud.cancel_recording()
+    hud._finish_recording()
+    hud.recorder.stop.assert_not_called()
+
+
+def test_tail_covers_the_microphone_delay_and_one_block():
+    from types import SimpleNamespace
+
+    from clients.hud.audio import AudioRecorder
+
+    recorder = AudioRecorder()
+    recorder._stream = SimpleNamespace(latency=0.18)
+    assert 180 + 64 < recorder.tail_ms() < 450
+    recorder._stream = SimpleNamespace(latency=5.0)
+    assert recorder.tail_ms() == 800
+
+
 def test_ink_stroke_is_written_left_to_right_below_the_orb():
     from clients.hud.config import INK_STROKE_STEPS, ORB_INK_HEIGHT, ORB_SIZE
     from clients.hud.ui import ink_stroke_points
@@ -340,10 +391,10 @@ def test_compact_shows_writing_animation_while_transcribing(hud, monkeypatch):
     def ink_items():
         return hud.orb_btn.find_withtag("ink")
 
+    hud.recorder.tail_ms.return_value = 0
     hud.set_compact(True)
     hud.stop_recording()
-    hud.root.update()
-    assert hud._is_inking is True
+    _wait_for(hud, lambda: hud._is_inking)
     assert int(hud.orb_btn.cget("height")) == ORB_INK_HEIGHT
     assert ink_items()
 

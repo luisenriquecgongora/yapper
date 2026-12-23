@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -43,6 +44,10 @@ def build_release(version: str = "1.0.0") -> Path:
     logger.info("==================================================================")
     logger.info("🔨 Building Yapper Desktop HUD Release v%s", version)
     logger.info("==================================================================")
+
+    shown = re.search(r'^VERSION = "(.+)"$', (ROOT_DIR / "clients/hud/config.py").read_text(encoding="utf-8"), re.M)
+    if shown is None or shown[1] != version:
+        raise SystemExit(f"Set VERSION in clients/hud/config.py to {version}: the app shows it to users.")
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -154,7 +159,7 @@ def build_release(version: str = "1.0.0") -> Path:
                 "latest_url": "https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev/yapper/latest/Yapper-windows-x64.zip",
             }
         },
-        "changelog": f"Release v{version}: Tabbed settings, optional AI cleanup with SyntheticBrain, custom vocabulary, and history you can play and correct.",
+        "changelog": f"Release v{version}: The end of the last word is no longer cut off, the history explains how to play and correct dictations, and the settings show the version.",
     }
 
     manifest_path = DIST_DIR / "version.json"

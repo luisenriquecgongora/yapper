@@ -12,6 +12,9 @@ from .config import AUDIO_BLOCKSIZE, AUDIO_CHANNELS, AUDIO_DTYPE, MIN_PCM_BYTES,
 
 logger = logging.getLogger("yapper.hud.audio")
 
+STOP_GRACE_SECONDS = 0.15
+MAX_TAIL_SECONDS = 0.8  # some Bluetooth headsets report very long delays
+
 
 class AudioRecorder:
     """Manages audio capture lifecycle, PCM frame buffering, and WAV packaging."""
@@ -56,6 +59,16 @@ class AudioRecorder:
         if self._is_recording:
             with self._lock:
                 self._frames.append(indata.copy())
+
+    def tail_ms(self) -> int:
+        """How long to keep recording after the user asks to stop, so that the last word is complete.
+
+        Sound arrives late by the device's latency and in whole blocks; stopping at once drops both. The
+        extra moment is for people who press the key while finishing the word.
+        """
+        latency = getattr(self._stream, "latency", None) or 0.2
+        block = AUDIO_BLOCKSIZE / SAMPLE_RATE
+        return int(1000 * min(latency + block + STOP_GRACE_SECONDS, MAX_TAIL_SECONDS))
 
     def stop(self) -> Optional[Tuple[bytes, bytes]]:
         """Stop capturing and return (wav_bytes, pcm_bytes), or None if audio was too short."""
