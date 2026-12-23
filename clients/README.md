@@ -170,6 +170,7 @@ Click the gear icon on the pill:
 | **Cleanup** | How the text is tidied before typing, and a button that opens SyntheticBrain |
 | **Words** | Names and terms Yapper should spell correctly, and recent words as context |
 | **Hands-free** | Wake-word dictation, and what is still missing to use it |
+| **Tests** | Off by default: keep real dictations to compare models on your own voice |
 
 There are two kinds of models, stored in different places:
 
@@ -182,3 +183,16 @@ There are two kinds of models, stored in different places:
   SyntheticBrain, for every app that uses its active model. The tab recommends one model, also
   suggests others that fit this computer (marked untested unless we tried them), and can start a download there. Closing Yapper frees the model's
   memory unless another app used it in the last 10 minutes. If Yapper cannot find the SyntheticBrain app, it asks once where it is.
+
+## Testing with your own voice
+
+With **Settings > Tests > Save my recordings for testing** on, each dictation is kept as a `.wav` file with a
+description next to it: what was heard, what was typed, and which models did it. Correct the last text in the
+same tab when it is wrong. Recordings stay in `~/.cache/yapper/test-recordings` (at most 100) until you delete them.
+
+```bash
+services/yapper-engine/.venv/Scripts/python scripts/eval_recordings.py --reference small.en --cleanup rules,qwen2.5:1.5b
+```
+
+This replays them through every downloaded speech model and the given cleanup models, and writes `report.md` next
+to the recordings. The report contains what you said: do not commit or share it.
