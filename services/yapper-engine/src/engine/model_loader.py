@@ -13,22 +13,42 @@ logger = logging.getLogger(__name__)
 
 # Cloudflare R2 CDN endpoint configuration
 DEFAULT_R2_CDN_URL = os.environ.get("YAPPER_R2_CDN_URL", "https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev")
-LOCAL_CACHE_DIR = Path(os.environ.get("YAPPER_CACHE_DIR", Path.home() / ".cache" / "yapper" / "models"))
+DEFAULT_CACHE_DIR = Path(os.environ.get("YAPPER_CACHE_DIR", Path.home() / ".cache" / "yapper" / "models"))
+LOCAL_CACHE_DIR = DEFAULT_CACHE_DIR
+
+# Set by set_models_dir: folders that are searched, but not downloaded to.
+_OTHER_DIRS: list[Path] = []
 
 MODEL_FILES = ["model.bin", "config.json", "tokenizer.json", "vocabulary.txt"]
 
 
+def set_models_dir(path: Optional[str]) -> None:
+    """Download models to ``path`` from now on (None: the default folder).
+
+    Models already in the default folder are still found there, so nothing is downloaded twice.
+    """
+    global LOCAL_CACHE_DIR
+    LOCAL_CACHE_DIR = Path(path) if path else DEFAULT_CACHE_DIR
+    _OTHER_DIRS[:] = [DEFAULT_CACHE_DIR] if LOCAL_CACHE_DIR != DEFAULT_CACHE_DIR else []
+
+
+def _is_complete(model_dir: Path) -> bool:
+    return model_dir.is_dir() and all(
+        (model_dir / f).is_file() and (model_dir / f).stat().st_size > 100 for f in MODEL_FILES
+    )
+
+
 def get_local_model_dir(model_name: str = "tiny.en") -> Path:
-    """Return local directory path for a cached model."""
+    """Folder that holds the model, or where it will be downloaded if there is no copy yet."""
+    for root in [LOCAL_CACHE_DIR, *_OTHER_DIRS]:
+        if _is_complete(root / model_name):
+            return root / model_name
     return LOCAL_CACHE_DIR / model_name
 
 
 def is_model_cached_locally(model_name: str = "tiny.en") -> bool:
     """Check if all necessary CTranslate2 files are present and valid."""
-    target_dir = get_local_model_dir(model_name)
-    if not target_dir.is_dir():
-        return False
-    return all((target_dir / f).is_file() and (target_dir / f).stat().st_size > 100 for f in MODEL_FILES)
+    return _is_complete(get_local_model_dir(model_name))
 
 
 def safe_extract(tar: tarfile.TarFile, target_dir: Path) -> None:
@@ -181,7 +201,9 @@ def ensure_model_ready(
         progress_callback(0.1, f"Loading from Hugging Face ({model_name})...")
     from faster_whisper import download_model
 
-    hf_path = download_model(model_name)
+    # Hugging Face keeps its own cache; use the chosen folder instead when the user picked one.
+    output_dir = str(LOCAL_CACHE_DIR / model_name) if LOCAL_CACHE_DIR != DEFAULT_CACHE_DIR else None
+    hf_path = download_model(model_name, output_dir=output_dir)
     if progress_callback:
         progress_callback(1.0, "Model Ready")
     return hf_path

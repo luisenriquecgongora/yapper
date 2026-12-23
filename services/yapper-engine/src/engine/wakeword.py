@@ -1,11 +1,24 @@
 """Local wake-word gate. Audio before activation never reaches transcription."""
 
+import importlib.util
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from ..config import settings
+
+
+def missing_setup() -> list[str]:
+    """What still has to be installed or configured before the wake word can run; empty when ready."""
+    missing = []
+    if importlib.util.find_spec("openwakeword") is None:
+        missing.append("the packages in requirements-voice.txt")
+    for name in ("WAKEWORD_MODEL_PATH", "WAKEWORD_MELSPEC_PATH", "WAKEWORD_EMBEDDING_PATH"):
+        path = getattr(settings, name)
+        if not path or not Path(path).is_file():
+            missing.append(name)
+    return missing
 
 
 class WakeUtterance:
