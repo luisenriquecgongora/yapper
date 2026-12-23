@@ -109,7 +109,9 @@ AudioWorklet (inline code in `audioProcessor.ts`) and detects speech by energy.
 flowchart TD
     pcm["Audio frames<br/>WebSocket /ws/audio"] --> origin{"Origin allowed?<br/>src/api/origins.py"}
     origin -->|no| reject["❌ closed (1008)"]
-    origin -->|yes| vad{"Silero VAD<br/>is someone speaking?"}
+    origin -->|yes| wake{"Wake word on?<br/>wakeword.py"}
+    wake -->|"on, not heard yet"| dropped["Drop the audio"]
+    wake -->|"off, or heard"| vad{"Silero VAD<br/>is someone speaking?"}
     vad -->|speech| buffer["Buffer the utterance"]
     vad -->|silence long enough,<br/>or buffer full| pipe
     buffer --> vad
@@ -120,8 +122,10 @@ flowchart TD
         hall --> fmt["4. Format<br/>formatter.py: flow, raw or action mode"]
         fmt --> guard{"LLM reply passes<br/>the guard?"}
     end
+    hints["Vocabulary + recent words<br/>context.py (opt-in)"] -.-> asr
+    out -.-> speaker["Speaker label<br/>diarization.py (opt-in)"]
     asr -.-> backends["Backend, from INFERENCE_BACKEND:<br/>local Faster-Whisper · OpenAI · Groq · custom"]
-    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, via Brainito or Ollama)"]
+    fmt -.-> cleaner["Cleanup, from POSTPROCESS_MODE:<br/>auto · off · rules · local_llm (opt-in, via Synthetic Brain or Ollama)"]
     guard -->|no, or LLM unreachable| rules["Rule cleanup<br/>(regex, offline)"]
     guard -->|yes| out["📝 transcript JSON<br/>back over the WebSocket"]
     rules --> out
@@ -131,15 +135,20 @@ flowchart TD
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
-    class pcm risk
-    class origin,vad gate
-    class buffer,dsp,asr,hall,fmt,rules ours
+    class pcm,hints risk
+    class origin,vad,wake gate
+    class buffer,dsp,asr,hall,fmt,rules,dropped,speaker ours
     class guard gate
     class out output
     class backends,cleaner external
     class reject risk
     style pipe fill:#eff6ff,stroke:#2563eb
 ```
+
+The wake word, context and speaker labels are off unless a client asks for them, and their state belongs to one
+connection. Wake-word and speaker models are local files the user supplies; a request for a feature whose model
+is missing gets an error instead of silently listening. See the engine README ("Vocabulary, Context, Wake Word
+and Speaker Labels").
 
 `INFERENCE_BACKEND=auto` picks a cloud backend when its API key is set, otherwise local Faster-Whisper.
 
@@ -151,19 +160,19 @@ LLM reply that answers or rewrites what was said, so the rules are the floor, ne
 
 ### Which local model cleans the text (`POSTPROCESS_MODE=local_llm`)
 
-Several local apps use language models on this machine. **Brainito** is the model manager they share:
+Several local apps use language models on this machine. **Synthetic Brain** is the model manager they share:
 a gateway in front of Ollama that decides which model is loaded. Yapper goes through it so that only
 one model sits in memory, and refuses a model whose license forbids commercial use
 (`src/engine/local_llm.py`).
 
 ```mermaid
 flowchart TD
-    req["Cleanup request<br/>formatter.py"] --> up{"Brainito running?<br/>GET /health"}
-    up -->|yes| active["Brainito's active model<br/>GET /api/status, cached 30 s"]
+    req["Cleanup request<br/>formatter.py"] --> up{"Synthetic Brain running?<br/>GET /health"}
+    up -->|yes| active["Synthetic Brain's active model<br/>GET /api/status, cached 30 s"]
     up -->|no| ps["Ollama directly:<br/>model already in memory (/api/ps),<br/>else configured or smallest downloaded"]
     active --> lic{"License allows<br/>commercial use?<br/>/api/show"}
     ps --> lic
-    lic -->|yes| llm["LLM cleanup<br/>through Brainito or Ollama"]
+    lic -->|yes| llm["LLM cleanup<br/>through Synthetic Brain or Ollama"]
     lic -->|no| rules["Rule cleanup"]
     active -.->|no answer or no token| rules
     llm --> guard{"Reply passes<br/>the guard?"}
@@ -182,8 +191,8 @@ flowchart TD
     class out output
 ```
 
-Legend: blue = Yapper engine code, yellow = decisions, grey = Brainito or Ollama (outside this repo),
-green = result. While Brainito runs, Ollama is never called directly: a direct call with other
+Legend: blue = Yapper engine code, yellow = decisions, grey = Synthetic Brain or Ollama (outside this repo),
+green = result. While Synthetic Brain runs, Ollama is never called directly: a direct call with other
 settings would load a second copy of the model.
 
 ## How models are downloaded
@@ -231,3 +240,104 @@ always committed together (`publish-model` skill).
 | How the browser picks an engine | `packages/core/src/TalkClient.ts` | `.agents/skills/review-change` |
 | Cleanup of the text (fillers, actions) | `services/yapper-engine/src/engine/formatter.py` | `.agents/skills/review-change` |
 | Which websites may call the engine | `CORS_ORIGINS`, `src/api/origins.py` | `.agents/skills/review-change` |
+
+### Desktop cleanup settings
+
+The HUD saves a cleanup choice alongside its model and language. **Automatic** sends no choice, so the
+server that answers decides: the engine's `POSTPROCESS_MODE`, or the cloud gateway on port 8089, **Off** preserves raw wording, **Offline rules** uses
+local text rules, and **Local (Synthetic Brain / Ollama)** opts into local model cleanup. These
+choices control cleanup only; the speech-to-text backend has its own privacy settings.
+
+The HUD passes `postprocess` on each HTTP request and applies the same choice to its in-process
+fallback. Formatters are reused per mode, so switching modes preserves model warm-up tasks without
+changing global engine settings or affecting another client. The optional query parameter leaves
+existing HTTP and WebSocket clients unchanged. An older HTTP engine without `cleanup_modes` in
+`/health` is skipped when the HUD supplies an explicit choice (anything but Automatic).
+
+Opening Settings or changing Cleanup probes `/api/cleanup-status` on a worker thread. The label
+shows provider/model availability, not a guarantee that the next cleanup will succeed. Probes do
+not send transcript text or load a model. Unavailable or rejected local models fall back to rules.
+
+Synthetic Brain is the current display name. The locally available gateway still reports
+`brainito` and uses `com.plaatoos.brainito` for app data. Yapper therefore preserves its existing
+`BRAINITO_*` configuration, token discovery and wire identifiers. `POSTPROCESS_LLM_PROVIDER` accepts
+both `synthetic_brain` and the legacy `brainito` alias.
+
+```mermaid
+flowchart LR
+    choice["HUD Cleanup choice<br/>saved per user"] --> request["HTTP postprocess parameter"]
+    request --> supported{"Engine supports mode?"}
+    supported -->|yes| modes["Reusable formatter per mode"]
+    supported -->|no / unreachable| local["HUD in-process formatter per mode"]
+    modes --> provider["Synthetic Brain / Ollama<br/>when Local is selected"]
+    local --> provider
+    provider --> guard{"Output accepted?"}
+    guard -->|yes| text["Cleaned text"]
+    guard -->|no / unavailable| rules["Offline rules"]
+    rules --> text
+    choice -.-> probe["Background availability probe<br/>no transcript submission"]
+    classDef input fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class choice input
+    class request,modes,local,rules,probe ours
+    class supported,guard gate
+    class provider external
+    class text output
+```
+
+Legend: purple = user configuration, blue = Yapper code, yellow = decisions, grey = external
+local providers, green = output. Blast radius: HUD and optional HTTP cleanup; existing WebSocket
+configuration and speech model selection stay compatible.
+
+### Hands-free dictation in the HUD
+
+`clients/hud/handsfree.py` runs the engine's wake-word gate and speech detector inside the HUD, on its own
+microphone stream. It starts only from the Settings checkbox and is never remembered between launches.
+
+```mermaid
+flowchart LR
+    mic["Microphone<br/>hands-free checked"] --> gate{"Wake word heard?"}
+    gate -->|no| drop["Drop the audio"]
+    gate -->|yes| speech{"Command spoken<br/>within 5 s?"}
+    speech -->|no| sleep["Back to waiting"]
+    speech -->|"yes, then silence"| transcribe["Same path as a<br/>manual recording"]
+    transcribe --> text["Text typed at the cursor"]
+    text --> sleep
+    classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class mic risk
+    class gate,speech gate
+    class drop,sleep,transcribe ours
+    class text output
+```
+
+Legend: red = personal audio, yellow = decisions, blue = Yapper code, green = result.
+
+### Desktop release packaging
+
+Windows freezes the engine's Python imports into the executable alongside the HUD, including
+Faster-Whisper assets and CTranslate2 native libraries. The macOS source bundle includes both
+requirements files; its launcher installs missing HUD and engine dependencies before starting.
+This keeps local cleanup available when there is no separate engine server or source checkout. The optional
+wake-word and speaker packages (`requirements-voice.txt`) are not bundled.
+
+```mermaid
+flowchart LR
+    source["HUD + engine source"] --> windows["PyInstaller<br/>engine import path + inference assets"]
+    source --> mac["macOS source archive<br/>HUD + engine requirements"]
+    windows --> exe["Windows executable"]
+    mac --> launcher["Launcher installs missing dependencies"]
+    launcher --> hud["HUD with local cleanup"]
+    exe --> hud
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class source,windows,mac,launcher ours
+    class exe,hud output
+```
+
+Legend: blue = build and startup steps, green = distributable application and running HUD.

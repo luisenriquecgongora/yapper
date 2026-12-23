@@ -214,35 +214,35 @@ about **1 GB of extra RAM**, so it is **off unless you opt in**.
 | `auto` (default) | Cloud LLM when the cloud backend has a key, otherwise the rules | none locally | cloud only with a key |
 | `off` | Nothing: the raw transcript | none | none |
 | `rules` | Regex cleanup: fillers, "X, actually Y" corrections, capital letter, "?" or "." at the end | <5 MB | none |
-| `local_llm` | A small LLM through Brainito, or Ollama directly | none if another app loaded the model, else ~1-3 GB in Ollama | localhost only |
+| `local_llm` | A small LLM through Synthetic Brain, or Ollama directly | none if another app loaded the model, else ~1-3 GB in Ollama | localhost only |
 
 Turn it on with `POSTPROCESS_MODE=local_llm`. Where the request goes:
 
-- **Brainito, when it runs** (`POSTPROCESS_LLM_PROVIDER=auto`, the default). Brainito is the local model
+- **Synthetic Brain, when it runs** (`POSTPROCESS_LLM_PROVIDER=auto`, the default). Synthetic Brain is the local model
   manager shared by Yapper, Emiliano and other apps. Yapper sends cleanup to its gateway
-  (`BRAINITO_URL`, default `http://127.0.0.1:11436`) and uses **the model active in Brainito**, so all
-  apps share one loaded model. The token is read from the file the Brainito app writes
+  (`BRAINITO_URL`, default `http://127.0.0.1:11436`) and uses **the model active in Synthetic Brain**, so all
+  apps share one loaded model. The token is read from the file the Synthetic Brain app writes
   (`%APPDATA%\com.plaatoos.brainito\api_token` on Windows) unless `BRAINITO_TOKEN` is set. While
-  Brainito runs, Yapper never calls Ollama directly: a direct call with other settings would make Ollama
+  Synthetic Brain runs, Yapper never calls Ollama directly: a direct call with other settings would make Ollama
   load a second copy of the model.
-- **Ollama directly, when Brainito is not running.** Yapper then shares models itself: it uses a model
+- **Ollama directly, when Synthetic Brain is not running.** Yapper then shares models itself: it uses a model
   another app already loaded (`/api/ps`), else `POSTPROCESS_LLM_MODEL` if downloaded, else the smallest
   downloaded model. Embedding models are skipped. `POSTPROCESS_LLM_SHARE_LOADED=false` always uses
   `POSTPROCESS_LLM_MODEL`.
 
 ```bash
-POSTPROCESS_MODE=local_llm python -m src.main     # Brainito or Ollama must be running
-ollama pull qwen2.5:1.5b                          # only without Brainito and with no model downloaded
+POSTPROCESS_MODE=local_llm python -m src.main     # Synthetic Brain or Ollama must be running
+ollama pull qwen2.5:1.5b                          # only without Synthetic Brain and with no model downloaded
 ```
 
 - **Licenses are checked.** Before using a model, Yapper reads its license from the model server
   (`/api/show`) and refuses research-only or non-commercial ones. On this machine that is
   `qwen2.5-coder:3b` (Qwen Research License); `llama3.2:3b` (Llama 3.2 Community License) and
-  `qwen2.5-coder:7b` (Apache 2.0) are allowed. If Brainito's active model is refused, the rules run:
-  activate another model in Brainito. `POSTPROCESS_LLM_COMMERCIAL_ONLY=false` turns the check off.
+  `qwen2.5-coder:7b` (Apache 2.0) are allowed. If Synthetic Brain's active model is refused, the rules run:
+  activate another model in Synthetic Brain. `POSTPROCESS_LLM_COMMERCIAL_ONLY=false` turns the check off.
 - **RAM is only held while you dictate**: the model lives in the Ollama process, not the engine, and
-  Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Through Brainito, `llama3.2:3b` takes
-  2.9 GB at Brainito's 8,192-token context on a 4 GB GTX 1650. Ollama reports models wherever
+  Ollama unloads it after 5 idle minutes (`OLLAMA_KEEP_ALIVE`). Through Synthetic Brain, `llama3.2:3b` takes
+  2.9 GB at Synthetic Brain's 8,192-token context on a 4 GB GTX 1650. Ollama reports models wherever
   `OLLAMA_MODELS` stores them, an external drive included; if that drive is unplugged, the rules run.
 - **A cold model loads in the background.** Loading can take half a minute (31 s for `llama3.2:3b` on a
   GTX 1650). A request that waits longer than `POSTPROCESS_LLM_TIMEOUT` (10 s) gets the rule cleanup,
@@ -254,6 +254,64 @@ ollama pull qwen2.5:1.5b                          # only without Brainito and wi
   tomorrow" with an invented "the meeting is scheduled for 2 PM tomorrow".
 - `GET /health` reports the active mode as `postprocess`. The desktop HUD's in-process fallback reads
   the same setting.
+
+### Desktop cleanup controls
+
+HUD Settings > Cleanup offers Automatic, Off, Offline rules, and Local (Synthetic Brain / Ollama).
+The selection persists and applies per transcription, including the HUD's local fallback.
+Automatic leaves the choice to the server that answers (the engine's `POSTPROCESS_MODE`, or the cloud
+gateway on port 8089) and may use a configured cloud provider; Local uses the shared gateway or Ollama and falls
+back to rules when cleanup is unavailable. The Settings status label probes availability without
+sending transcript text or loading a model.
+
+HTTP clients can pass `postprocess=auto|off|rules|local_llm` to `POST /api/transcribe`.
+Omitting it preserves `POSTPROCESS_MODE`. `GET /health` advertises `cleanup_modes`;
+`GET /api/cleanup-status?mode=local_llm` returns a credential-free availability label.
+Update both engine and HUD together: the HUD skips older engines that cannot honor the choice.
+
+Synthetic Brain retains the legacy gateway identity `brainito`, app ID `com.plaatoos.brainito`,
+and `BRAINITO_*` settings for compatibility. `POSTPROCESS_LLM_PROVIDER=synthetic_brain` and
+`POSTPROCESS_LLM_PROVIDER=brainito` select the same gateway.
+
+### 🗣️ Vocabulary, Context, Wake Word and Speaker Labels
+
+All four are off by default.
+
+| Feature | Desktop HUD | `POST /api/transcribe` (multipart form) | WebSocket |
+| :--- | :--- | :--- | :--- |
+| Custom vocabulary (512 characters) | Settings > Custom vocabulary | `vocabulary` field | `CONFIG` message, `vocabulary` |
+| Recent words as context | Settings > Remember recent words | `context` field (1,024 characters) | `?context_enabled=true` or `CONFIG` |
+| Wake word | Settings > Hands-free microphone | - | `?wake_word=true` |
+| Speaker labels | - | - | `?diarize=true` |
+
+- **Vocabulary and context** are passed to Whisper as its prompt, so they are hints, not guarantees. With a
+  cloud backend they are sent to that provider. Vocabulary is never accepted in a URL, because URLs end up
+  in access logs. The HUD saves the vocabulary; context stays in memory (last 128 words) and is cleared by
+  a reset, a language, model or vocabulary change, or closing the connection.
+- **Wake word**: audio before the wake word is dropped and never transcribed. After it, you have 5 seconds to
+  start speaking; a pause right after the wake word does not end the utterance. In the HUD, a manual recording
+  turns hands-free off.
+- **Speaker labels** (`SPEAKER_01`, ...) are anonymous, one per utterance, and forgotten when the connection
+  closes. Utterances under 1 second, or beyond `DIARIZATION_MAX_SPEAKERS` voices, get `null`. Overlapping
+  speakers are not separated.
+
+The wake word and speaker labels need extra packages and model files that you supply; Yapper never downloads them:
+
+```bash
+uv pip install -r requirements-voice.txt
+```
+
+| Setting | File |
+| :--- | :--- |
+| `WAKEWORD_MODEL_PATH` | An OpenWakeWord `.onnx` wake-phrase model |
+| `WAKEWORD_MELSPEC_PATH`, `WAKEWORD_EMBEDDING_PATH` | OpenWakeWord's `melspectrogram.onnx` and `embedding_model.onnx` |
+| `DIARIZATION_MODEL_PATH` | A sherpa-onnx speaker embedding `.onnx` model |
+
+> **License:** OpenWakeWord's code is Apache 2.0, but its pre-trained models are CC BY-NC-SA 4.0
+> (non-commercial). Check the license of every model file before using it commercially.
+
+The packaged Windows and macOS releases do not include these optional packages, so hands-free mode currently
+needs a source checkout.
 
 ---
 
@@ -267,6 +325,7 @@ ollama pull qwen2.5:1.5b                          # only without Brainito and wi
   "uptime_seconds": 128.45,
   "backend": "local",
   "postprocess": "auto",
+  "cleanup_modes": ["auto", "off", "rules", "local_llm"],
   "sample_rate": 16000,
   "memory_rss_mb": 42.18
 }
@@ -281,13 +340,15 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 - Query Parameters:
   - `language`: Target speech language code (`en`, `es`, `fr`, etc.). Default: `en`.
   - `mode`: `"flow"` (cleaned text), `"raw"` (raw ASR), or `"action"` (JSON schema extraction).
+  - `context_enabled`, `wake_word`, `diarize`: `true` turns the feature on. Default: `false`.
 
 #### Protocol
 - **Binary Frames (`bytes`)**: Continuous 16kHz 16-bit mono signed PCM chunks.
 - **Text Frames (`JSON`)**:
-  - `{"type": "CONFIG", "language": "es", "mode": "flow"}`: Update session properties dynamically.
+  - `{"type": "CONFIG", "language": "es", "mode": "flow"}`: Update session properties dynamically. Also accepts `vocabulary` and `context_enabled`.
   - `{"type": "FLUSH"}`: Force immediate transcription of currently buffered audio.
-  - `{"type": "RESET"}`: Clear in-memory buffer without processing.
+  - `{"type": "RESET"}`: Clear the audio buffer, context and speaker labels without processing.
+- **Wake word events** (only with `wake_word=true`): `{"type": "WAKE"}` when it is heard, `{"type": "SLEEP"}` when no speech followed.
 
 #### Outgoing Result Message (`JSON`)
 ```json
@@ -299,6 +360,7 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
   "duration_ms": 138
 }
 ```
+With `diarize=true` the message also has `"speaker"`: `"SPEAKER_01"`, or `null` when unknown.
 
 ---
 
@@ -314,11 +376,11 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | `API_BASE_URL` | `str` | `""` | Custom OpenAI-compatible URL (e.g. `http://localhost:8080/v1`) |
 | `API_KEY` | `str` | `""` | Auth key for custom OpenAI-compatible endpoint |
 | `POSTPROCESS_MODE` | `str` | `"auto"` | Text cleanup: `"auto"`, `"off"`, `"rules"`, `"local_llm"` (opt-in, ~1 GB RAM) |
-| `POSTPROCESS_LLM_PROVIDER` | `str` | `"auto"` | `"auto"` (Brainito when running, else Ollama), `"brainito"`, `"ollama"` |
-| `BRAINITO_URL` | `str` | `"http://127.0.0.1:11436"` | Brainito gateway, the shared local model manager |
-| `BRAINITO_TOKEN` | `str` | `""` | Brainito token; empty reads the Brainito app's `api_token` file |
-| `BRAINITO_TOKEN_FILE` | `str` | `""` | Path of that file, if not in the Brainito app-data folder |
-| `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Ollama (OpenAI-compatible) for `local_llm` without Brainito |
+| `POSTPROCESS_LLM_PROVIDER` | `str` | `"auto"` | `"auto"` (Synthetic Brain when running, else Ollama), `"synthetic_brain"` (alias `"brainito"`), `"ollama"` |
+| `BRAINITO_URL` | `str` | `"http://127.0.0.1:11436"` | Synthetic Brain gateway, the shared local model manager |
+| `BRAINITO_TOKEN` | `str` | `""` | Synthetic Brain token; empty reads the Synthetic Brain app's `api_token` file |
+| `BRAINITO_TOKEN_FILE` | `str` | `""` | Path of that file, if not in the Synthetic Brain app-data folder |
+| `POSTPROCESS_LLM_URL` | `str` | `"http://localhost:11434/v1"` | Ollama (OpenAI-compatible) for `local_llm` without Synthetic Brain |
 | `POSTPROCESS_LLM_MODEL` | `str` | `"qwen2.5:1.5b"` | Model name on that server |
 | `POSTPROCESS_LLM_SHARE_LOADED` | `bool` | `true` | Reuse a model another app already loaded in Ollama instead of loading a second |
 | `POSTPROCESS_LLM_COMMERCIAL_ONLY` | `bool` | `true` | Refuse models whose license is research-only or non-commercial |
@@ -327,6 +389,11 @@ ws://localhost:8000/ws/audio?language=en&mode=flow
 | `LOCAL_WHISPER_DEVICE` | `str` | `"cpu"` | CTranslate2 device (`"cpu"` or `"cuda"`) |
 | `VAD_THRESHOLD` | `float` | `0.5` | Silero VAD speech probability threshold |
 | `VAD_SILENCE_DURATION_MS` | `int` | `400` | Trailing silence ms before utterance flush |
+| `WAKEWORD_MODEL_PATH`, `WAKEWORD_MELSPEC_PATH`, `WAKEWORD_EMBEDDING_PATH` | `str` | `""` | Local OpenWakeWord files, all three required for the wake word |
+| `WAKEWORD_THRESHOLD` | `float` | `0.5` | Wake-word score needed to start listening |
+| `DIARIZATION_MODEL_PATH` | `str` | `""` | Local speaker embedding model for speaker labels |
+| `DIARIZATION_THRESHOLD` | `float` | `0.6` | Similarity needed to count as the same speaker |
+| `DIARIZATION_MAX_SPEAKERS` | `int` | `8` | Most speakers labelled per connection |
 | `SAMPLE_RATE` | `int` | `16000` | Audio sampling frequency in Hz |
 | `PORT` | `int` | `8000` | Server HTTP & WebSocket port |
 
