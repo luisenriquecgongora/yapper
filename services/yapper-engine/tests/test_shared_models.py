@@ -10,6 +10,8 @@ from src.engine import local_llm, shared_models
 from src.engine.shared_models import (
     SharedModelsError,
     activate_shared_model,
+    download_progress,
+    download_shared_model,
     list_shared_models,
     release_if_unused,
 )
@@ -17,7 +19,7 @@ from src.engine.shared_models import (
 
 @pytest.fixture
 def gateway(monkeypatch):
-    state = {"active": "good:3b", "up": True, "requests": [], "runs": [], "events": [], "loaded": ["good:3b"]}
+    state = {"active": "good:3b", "up": True, "requests": [], "runs": [], "events": [], "pulls": {}, "loaded": ["good:3b"]}
 
     def handle(request):
         if not state["up"]:
@@ -27,6 +29,11 @@ def gateway(monkeypatch):
         if request.url.path == "/api/models/activate":
             state["active"] = json.loads(request.content)["model"]
             return httpx.Response(200, json={"active": state["active"]})
+        if request.url.path == "/api/models/pull/start":
+            state["pulls"][json.loads(request.content)["name"]] = {"status": "starting", "percent": 0}
+            return httpx.Response(200, json={"pulls": state["pulls"]})
+        if request.url.path == "/api/models/pulls":
+            return httpx.Response(200, json={"pulls": state["pulls"]})
         if request.url.path == "/api/history":
             return httpx.Response(200, json={"items": state["runs"]})
         if request.url.path == "/api/events/recent":
@@ -120,3 +127,14 @@ def test_yapper_names_itself_to_the_gateway():
     client = FlowFormatter(mode="local_llm")._local_client(
         local_llm.LocalLLMTarget("brainito", "http://127.0.0.1:1/v1", "t", "m"))
     assert client.default_headers["Referer"] == "yapper"
+
+
+@pytest.mark.asyncio
+async def test_download_runs_in_the_gateway_and_reports_progress_and_errors(gateway):
+    assert (await download_progress("new:1b")).active is False
+    assert (await download_shared_model("new:1b")).active is True
+    gateway["pulls"]["new:1b"] = {"status": "downloading", "percent": 42}
+    assert (await download_progress("new:1b")).percent == 42
+    gateway["pulls"]["new:1b"] = {"status": "error", "error": "disk full"}
+    state = await download_progress("new:1b")
+    assert (state.active, state.error) == (False, "disk full")

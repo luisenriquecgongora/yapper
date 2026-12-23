@@ -23,6 +23,27 @@ class SharedModelsError(Exception):
 
 
 @dataclass(frozen=True)
+class Recommendation:
+    name: str
+    size: str
+    note: str
+
+
+# Measured on 2026-12-23 with 18 dictated sentences through Yapper's own prompt and guard, next to
+# llama3.2:3b and gemma3:1b: fewest changes of meaning and fastest. Its license is Apache 2.0.
+RECOMMENDED = Recommendation(
+    name="qwen2.5:1.5b", size="1 GB", note="Fastest and most accurate of the small models we tested. English only.",
+)
+
+
+@dataclass(frozen=True)
+class Download:
+    active: bool
+    percent: int
+    error: str
+
+
+@dataclass(frozen=True)
 class SharedModels:
     active: str
     usable: List[str]
@@ -61,6 +82,37 @@ async def list_shared_models() -> SharedModels:
     for name in names:
         (usable if await _allowed(name) else blocked).append(name)
     return SharedModels(active=str(data.get("active") or ""), usable=usable, blocked=blocked)
+
+
+def _download(pulls: dict, model: str) -> Download:
+    state = pulls.get(model) or {}
+    status = str(state.get("status") or "")
+    return Download(
+        active=status in ("starting", "downloading", "verifying"),
+        percent=int(state.get("percent") or 0),
+        error=str(state.get("error") or "download failed") if status == "error" else "",
+    )
+
+
+async def download_shared_model(model: str) -> Download:
+    """Ask SyntheticBrain to download ``model``; it goes on there even if Yapper is closed."""
+    async with _client() as http:
+        try:
+            response = await http.post("/api/models/pull/start", json={"name": model})
+            response.raise_for_status()
+            return _download(response.json().get("pulls") or {}, model)
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SharedModelsError("SyntheticBrain did not start the download. Is it running?") from exc
+
+
+async def download_progress(model: str) -> Download:
+    async with _client() as http:
+        try:
+            response = await http.get("/api/models/pulls")
+            response.raise_for_status()
+            return _download(response.json().get("pulls") or {}, model)
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SharedModelsError("SyntheticBrain stopped answering.") from exc
 
 
 async def activate_shared_model(model: str) -> str:
