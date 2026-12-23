@@ -43,6 +43,7 @@ from .hardware import get_system_specs, own_memory_mb
 from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility, models_dir, use_models_dir
+from .samples import MAX_SAMPLES, SampleStore
 from .transcriber import TranscriptionClient
 from .handsfree import HandsFreeListener
 from .window import minimize_window, show_in_taskbar
@@ -63,7 +64,7 @@ CLEANUP_HINTS = {
     "rules": "Removes filler words and fixes capitals and punctuation. Nothing leaves this computer.",
     "local_llm": "An AI model on this computer rewrites the text into clean sentences.",
 }
-SETTINGS_TABS = ("Speech", "Cleanup", "Words", "Hands-free")
+SETTINGS_TABS = ("Speech", "Cleanup", "Words", "Hands-free", "Tests")
 SETTINGS_HEIGHT = EXPANDED_HEIGHT + 130
 
 
@@ -145,6 +146,9 @@ class YapperDesktopHUD:
         self.use_context = bool(saved.get("use_context", False))
         self.handsfree: Optional[HandsFreeListener] = None
         self.brainito_app = str(saved.get("brainito_app") or "")
+        self.save_recordings = saved.get("save_recordings") is True
+        self.samples = SampleStore()
+        self._samples_delete_confirm = False
         self.models_folder = str(saved.get("models_dir") or "")
         if self.models_folder:
             try:
@@ -271,6 +275,7 @@ class YapperDesktopHUD:
                     "cleanup": self.current_cleanup,
                     "vocabulary": self.current_vocabulary,
                     "use_context": self.use_context,
+                    "save_recordings": self.save_recordings,
                     "models_dir": self.models_folder,
                     "brainito_app": self.brainito_app,
                 }, f, indent=2)
@@ -556,6 +561,7 @@ class YapperDesktopHUD:
         self._build_cleanup_page(self.settings_pages["Cleanup"])
         self._build_words_page(self.settings_pages["Words"])
         self._build_handsfree_page(self.settings_pages["Hands-free"])
+        self._build_tests_page(self.settings_pages["Tests"])
 
         # 3. Footer Row with Privacy note, Flush History & Done button (packed first: it is always visible)
         footer_frame = tk.Frame(self.settings_drawer, bg=THEME["bg_card"])
@@ -609,6 +615,8 @@ class YapperDesktopHUD:
         if name == "Cleanup":
             self._sync_memory()
             self._refresh_shared_models()
+        if name == "Tests":
+            self._sync_samples()
         if name == "Hands-free":
             self._refresh_handsfree_setup()
 
@@ -916,6 +924,95 @@ class YapperDesktopHUD:
             command=self._toggle_handsfree, font=("Segoe UI", 8), bg=THEME["bg_card"],
         ).pack(anchor="w", pady=(2, 4))
         self.handsfree_setup_label = self._hint(page, "")
+
+    def _build_tests_page(self, page: tk.Frame) -> None:
+        """Opt-in recordings of real dictations, to compare models on the user's own voice."""
+        self._hint(page, "Save real dictations to find out which models work best with your voice.")
+        self.save_recordings_var = tk.BooleanVar(value=self.save_recordings)
+        tk.Checkbutton(
+            page, text="Save my recordings for testing", variable=self.save_recordings_var,
+            command=self._on_save_recordings_changed, font=("Segoe UI", 8), bg=THEME["bg_card"],
+        ).pack(anchor="w")
+        self._hint(page, "Keeps your voice, what was heard and what was typed, in a folder on this computer only. "
+                         "Do not dictate passwords or private data while this is on.")
+        self.samples_label = self._hint(page, "")
+        row = tk.Frame(page, bg=THEME["bg_card"])
+        row.pack(fill="x", pady=(0, 10))
+        self._small_button(row, "Open folder", self._open_samples_folder).pack(side="left")
+        self.samples_delete_btn = self._small_button(row, "Delete all", self._delete_samples)
+        self.samples_delete_btn.pack(side="left", padx=6)
+        self.last_sample_label = self._hint(page, "")
+        self.correct_text_var = tk.StringVar()
+        correct_entry = tk.Entry(page, textvariable=self.correct_text_var, font=("Segoe UI", 8))
+        correct_entry.pack(fill="x", pady=(0, 4))
+        correct_entry.bind("<Return>", lambda event: self._save_correct_text())
+        self._small_button(page, "Save what I really said", self._save_correct_text).pack(anchor="w")
+
+    # -------------------------------------------------------------------------
+    # Test recordings
+    # -------------------------------------------------------------------------
+    def _on_save_recordings_changed(self) -> None:
+        self.save_recordings = bool(self.save_recordings_var.get())
+        self._save_settings()
+        self.status_label.config(text=self._idle_status())
+
+    def _idle_status(self) -> str:
+        """The hint under the title; it always says so while recordings are being kept."""
+        return f"{DEFAULT_HOTKEY_LABEL} to record" + (" \u00b7 saving tests" if self.save_recordings else "")
+
+    def _sync_samples(self) -> None:
+        self._samples_delete_confirm = False
+        self.samples_delete_btn.config(text="Delete all")
+        samples = self.samples.list()
+        full = " The limit is reached: delete some to save more." if len(samples) >= MAX_SAMPLES else ""
+        self.samples_label.config(text=f"{len(samples)} of {MAX_SAMPLES} recordings saved.{full}")
+        self.correct_text_var.set("")
+        if not samples:
+            self.last_sample_label.config(text="After a dictation, you can type here what you really said.")
+            return
+        try:
+            last = json.loads(samples[-1].read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            last = {}
+        self.last_sample_label.config(text="Last recording. If the text below is wrong, correct it:")
+        self.correct_text_var.set(last.get("correct_text") or last.get("typed") or "")
+
+    def _save_correct_text(self) -> None:
+        samples, text = self.samples.list(), self.correct_text_var.get().strip()
+        if samples and text:
+            self.samples.set_correct_text(samples[-1], text)
+            self.last_sample_label.config(text="Saved. Thank you, this is what the models are scored against.")
+
+    def _open_samples_folder(self) -> None:
+        try:
+            self.samples.folder.mkdir(parents=True, exist_ok=True)
+            open_path(self.samples.folder)
+        except OSError as exc:
+            logger.warning("Cannot open the recordings folder: %s", exc)
+
+    def _delete_samples(self) -> None:
+        if not self._samples_delete_confirm:
+            self._samples_delete_confirm = True
+            self.samples_delete_btn.config(text="Click again to delete")
+            return
+        self.samples.delete_all()
+        self._sync_samples()
+
+    def _keep_sample(self, wav_bytes: bytes, typed: str, duration_ms: int) -> None:
+        """Called on the transcription thread; a full disk must not lose the dictated text."""
+        try:
+            self.samples.save(wav_bytes, {
+                "typed": typed,
+                "heard": self.transcriber.last_details.get("heard", ""),
+                "cleaned_by": self.transcriber.last_details.get("cleaned_by", ""),
+                "speech_model": self.current_model,
+                "language": self.current_language,
+                "cleanup": self.current_cleanup,
+                "vocabulary": self.current_vocabulary,
+                "duration_ms": duration_ms,
+            })
+        except OSError as exc:
+            logger.warning("Could not save the test recording: %s", exc)
 
     # -------------------------------------------------------------------------
     # Models folder, SyntheticBrain and hands-free setup
@@ -2359,7 +2456,7 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
         self.title_label.config(text="Yapper", fg=THEME["text_primary"])
-        self.status_label.config(text=f"{DEFAULT_HOTKEY_LABEL} to record")
+        self.status_label.config(text=self._idle_status())
         if self.card_widgets:
             self._refresh_all_model_cards()
 
@@ -2462,6 +2559,8 @@ class YapperDesktopHUD:
             )
             duration_ms = int((time.perf_counter() - t0) * 1000)
             self._run_on_ui(lambda: self._on_transcription_finished(final_text, duration_ms))
+            if self.save_recordings:
+                self._keep_sample(wav_bytes, final_text, duration_ms)
         except Exception as exc:
             logger.error("Processing pipeline error: %s", exc, exc_info=True)
             self._run_on_ui(self._reset_ui_idle)
@@ -2503,7 +2602,7 @@ class YapperDesktopHUD:
         self.orb_btn.itemconfigure(self.orb_stop_icon, state="hidden")
         self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_red"], outline=THEME["accent_red_border"])
         self.title_label.config(text="Yapper", fg=THEME["text_primary"])
-        self.status_label.config(text=f"{DEFAULT_HOTKEY_LABEL} to record")
+        self.status_label.config(text=self._idle_status())
         if self.handsfree is not None:
             self.handsfree.resume()
             self.status_label.config(text="Waiting for wake word")

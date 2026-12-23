@@ -63,7 +63,9 @@ flowchart LR
     style python fill:#eff6ff,stroke:#2563eb
 ```
 
-**Audio and transcripts are personal data** (red). Raw audio is never stored on disk: the engine and gateway
+**Audio and transcripts are personal data** (red). Raw audio is not stored on disk, with one
+exception the user has to turn on: test recordings in the HUD (Settings > Tests, `clients/hud/samples.py`), which
+stay in a local folder and can be deleted there. The engine and gateway
 transcribe and discard audio buffers immediately. Finalized transcript text is persisted **strictly on-device**
 in a local SQLite WAL + FTS5 database (`~/.cache/yapper/history.db`, see `docs/HISTORY_ARCHITECTURE.md`) to
 power the paginated History drawer in both the Desktop HUD and the Showcase UI, with instant delete and clear
