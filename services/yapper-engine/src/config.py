@@ -85,11 +85,11 @@ class Settings(BaseSettings):
             "'rules' (offline regex only), 'local_llm' (opt-in local LLM server; needs ~1 GB extra RAM)"
         ),
     )
-    POSTPROCESS_LLM_PROVIDER: Literal["auto", "brainito", "ollama"] = Field(
+    POSTPROCESS_LLM_PROVIDER: Literal["auto", "synthetic_brain", "brainito", "ollama"] = Field(
         default="auto",
         description=(
-            "Local LLM for 'local_llm': 'auto' (Brainito when its gateway runs, else Ollama directly), "
-            "'brainito' (only Brainito) or 'ollama' (only POSTPROCESS_LLM_URL)"
+            "Local LLM for 'local_llm': 'auto' (Synthetic Brain when its gateway runs, else Ollama), "
+            "'synthetic_brain' (legacy alias: 'brainito') or 'ollama' (only POSTPROCESS_LLM_URL)"
         ),
     )
     BRAINITO_URL: str = Field(

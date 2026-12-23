@@ -1,12 +1,14 @@
 """Health check and telemetry routes."""
 
+import asyncio
 import os
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ..config import settings
+from ..engine.cleanup import CleanupMode, cleanup_status
 
 router = APIRouter(tags=["health"])
 
@@ -19,6 +21,16 @@ class HealthResponse(BaseModel):
     backend: str
     sample_rate: int
     memory_rss_mb: float
+    postprocess: str
+    cleanup_modes: list[str]
+
+
+@router.get("/api/cleanup-status")
+async def get_cleanup_status(mode: Optional[CleanupMode] = None) -> Dict[str, str]:
+    try:
+        return await asyncio.wait_for(cleanup_status(mode), timeout=10.0)
+    except asyncio.TimeoutError:
+        return {"status": "unknown", "label": "Cleanup status unavailable"}
 
 
 def get_memory_rss_mb() -> float:
@@ -48,6 +60,7 @@ async def health_check() -> Dict[str, Any]:
         "uptime_seconds": round(time.time() - START_TIME, 2),
         "backend": settings.effective_backend,
         "postprocess": settings.POSTPROCESS_MODE,
+        "cleanup_modes": ["auto", "off", "rules", "local_llm"],
         "sample_rate": settings.SAMPLE_RATE,
         "memory_rss_mb": get_memory_rss_mb(),
     }

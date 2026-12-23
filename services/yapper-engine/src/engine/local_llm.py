@@ -225,7 +225,7 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
     copy of the model.
     """
     provider = settings.POSTPROCESS_LLM_PROVIDER
-    if provider in ("auto", "brainito"):
+    if provider in ("auto", "brainito", "synthetic_brain"):
         base_url = settings.BRAINITO_URL.rstrip("/")
         token = brainito_token()
         running = await _brainito_running(base_url)
@@ -246,7 +246,7 @@ async def resolve_local_target() -> Optional[LocalLLMTarget]:
                 )
                 return None
             return LocalLLMTarget("brainito", f"{base_url}/v1", token, model)
-        if provider == "brainito":
+        if provider in ("brainito", "synthetic_brain"):
             return None
     model = await pick_local_model(settings.POSTPROCESS_LLM_MODEL)
     if model is None:
