@@ -35,6 +35,7 @@ def _shared_hud(tmp_path_factory):
         mp.setattr(hud_ui.YapperDesktopHUD, "_prewarm_model_pipeline", lambda self: None)
         mp.setattr(hud_ui, "HistoryStore", lambda: HudHistoryStore(db_path=db_file))
         instance = hud_ui.YapperDesktopHUD()
+        instance.transcriber.cleanup_status = lambda mode: "Offline rules"
     instance.root.update()  # map the window so generated clicks are delivered
     try:
         yield instance
@@ -106,6 +107,24 @@ def test_recording_while_compact_keeps_pill_collapsed(hud):
     hud.recorder.is_recording = True
     hud.set_compact(False)
     assert hud.cancel_btn in hud.card.pack_slaves()
+
+
+def test_cleanup_controls_fit_settings_drawer(hud, monkeypatch):
+    monkeypatch.setattr(hud, "_save_settings", MagicMock())
+    hud.open_settings()
+    hud._on_cleanup_changed("Local (Synthetic Brain / Ollama)")
+    hud.cleanup_status_label.config(text="Synthetic Brain: test-model")
+    hud.root.update_idletasks()
+    label = hud.cleanup_status_label
+    assert label.winfo_ismapped()
+    assert label.winfo_rooty() + label.winfo_height() <= hud.root.winfo_rooty() + hud.root.winfo_height()
+    bottom = hud.root.winfo_rooty() + hud.root.winfo_height()
+    for widget in hud.settings_drawer.winfo_children():
+        assert widget.winfo_ismapped()
+        assert widget.winfo_height() >= min(widget.winfo_reqheight(), 40), widget
+        assert widget.winfo_rooty() + widget.winfo_height() <= bottom, widget
+    assert hud.current_cleanup == "local_llm"
+    hud._save_settings.assert_called_once()
 
 
 def test_ink_stroke_is_written_left_to_right_below_the_orb():
