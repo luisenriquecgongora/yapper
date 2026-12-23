@@ -39,7 +39,7 @@ from .config import (
     WINDOWS_APP_USER_MODEL_ID,
     get_asset_path,
 )
-from .hardware import get_system_specs
+from .hardware import get_system_specs, own_memory_mb
 from .history import HistoryEntry, HistoryStore, format_relative_time
 from .input import HotkeyListener, TextInjector
 from .models import AVAILABLE_MODELS, check_is_cached, get_model_compatibility, models_dir, use_models_dir
@@ -64,7 +64,7 @@ CLEANUP_HINTS = {
     "local_llm": "An AI model on this computer rewrites the text into clean sentences.",
 }
 SETTINGS_TABS = ("Speech", "Cleanup", "Words", "Hands-free")
-SETTINGS_HEIGHT = EXPANDED_HEIGHT + 90
+SETTINGS_HEIGHT = EXPANDED_HEIGHT + 130
 
 
 def ink_stroke_points(steps_done: int) -> list[float]:
@@ -607,6 +607,7 @@ class YapperDesktopHUD:
         self.settings_pages[name].pack(fill="both", expand=True)
         self.settings_tab_btns[name].config(bg=THEME["text_primary"], fg=THEME["bg_card"])
         if name == "Cleanup":
+            self._sync_memory()
             self._refresh_shared_models()
         if name == "Hands-free":
             self._refresh_handsfree_setup()
@@ -794,6 +795,12 @@ class YapperDesktopHUD:
         )
         self.cleanup_status_label.pack(fill="x", pady=(0, 6))
         self.cleanup_hint_label = self._hint(page, CLEANUP_HINTS[self.current_cleanup])
+
+        self.memory_label = tk.Label(
+            page, text="", font=("Segoe UI", 8, "bold"), fg=THEME["text_primary"], bg=THEME["bg_card"],
+            anchor="w", justify="left", wraplength=310,
+        )
+        self.memory_label.pack(fill="x")
 
         box = tk.Frame(page, bg=THEME["bg_banner"], bd=1, relief="solid", padx=8, pady=6)
         box.pack(fill="x", pady=(6, 0))
@@ -1025,7 +1032,33 @@ class YapperDesktopHUD:
         else:
             self._set_recommended("Use it", lambda: self._activate_shared_model(name))
 
+    def _sync_memory(self) -> None:
+        """Total memory of the current choice: Yapper itself plus the cleanup model, if one is used."""
+        own = own_memory_mb() / 1024
+        models = self._last_shared_models
+        if self.current_cleanup != "local_llm":
+            extra = " Automatic adds none unless the engine is set to use a local model."
+            note = extra if self.current_cleanup == "auto" else " No AI model is loaded."
+            self.memory_label.config(text=f"Memory: {own:.1f} GB RAM.{note}")
+            return
+        memory = models.memory.get(models.active) if models is not None else None
+        if memory is None:
+            self.memory_label.config(text=f"Memory: {own:.1f} GB RAM, plus the AI model.")
+            return
+        self.memory_label.config(
+            text=f"Memory in total: about {own + memory.ram:.1f} GB RAM + {memory.vram:.1f} GB graphics memory "
+            f"while {models.active} is loaded.",
+        )
+
     def _sync_recommended(self, models: Any) -> None:
+        self._sync_memory()
+        memory = models.memory.get(self.recommended.name)
+        if memory is not None:
+            uses = f"{memory.ram:.1f} GB RAM" + (f" + {memory.vram:.1f} GB graphics memory" if memory.vram else "")
+            self.suggestion_note.config(
+                text=f"{self.recommended.note} Uses about {uses}. "
+                "AI can change what you said; Offline rules are safer for important text.",
+            )
         if self.recommended.name in models.usable:
             self._offer_recommended_use(models.active)
         elif self.recommended.name in models.blocked:
@@ -2117,6 +2150,7 @@ class YapperDesktopHUD:
     def _on_cleanup_changed(self, selected_label: str) -> None:
         self.current_cleanup = CLEANUP_MODES[selected_label]
         self.cleanup_hint_label.config(text=CLEANUP_HINTS[self.current_cleanup])
+        self._sync_memory()
         self._save_settings()
         self._refresh_cleanup_status()
 

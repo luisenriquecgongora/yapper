@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.engine.shared_models import RECOMMENDED, Download, Recommendation, SharedModels  # noqa: E402
+from src.engine.shared_models import RECOMMENDED, Download, ModelMemory, Recommendation, SharedModels  # noqa: E402
 from clients.hud.history import HistoryStore as HudHistoryStore  # noqa: E402
 
 
@@ -213,6 +213,30 @@ def test_other_compatible_models_can_be_chosen_and_are_marked_untested(hud, monk
     assert activated == ["phi4-mini"]
     menu.invoke(0)
     assert hud.recommended_btn.cget("text") == "Download"
+
+
+def test_cleanup_tab_shows_total_memory_of_the_choice(hud, monkeypatch):
+    import clients.hud.ui as hud_ui
+
+    memory = {"small:1b": ModelMemory(1.4, 1.3), RECOMMENDED.name: ModelMemory(1.2, 1.1)}
+    models = SharedModels("small:1b", ["small:1b"], [], (RECOMMENDED,), memory)
+    monkeypatch.setattr(hud_ui, "own_memory_mb", lambda: 512.0)
+    monkeypatch.setattr(hud, "_save_settings", MagicMock())
+    monkeypatch.setattr(hud.transcriber, "shared_models", lambda: models)
+    hud.open_settings()
+    hud.show_settings_tab("Cleanup")
+    _wait_for(hud, lambda: hud._last_shared_models is models)
+    hud._on_cleanup_changed("Local (SyntheticBrain / Ollama)")
+    assert "about 1.9 GB RAM + 1.3 GB graphics memory" in hud.memory_label.cget("text")
+    assert "about 1.2 GB RAM + 1.1 GB graphics memory" in hud.suggestion_note.cget("text")
+    hud._on_cleanup_changed("Offline rules")
+    assert hud.memory_label.cget("text") == "Memory: 0.5 GB RAM. No AI model is loaded."
+
+
+def test_own_memory_is_readable():
+    from clients.hud.hardware import own_memory_mb
+
+    assert 10 < own_memory_mb() < 20_000
 
 
 def test_ink_stroke_is_written_left_to_right_below_the_orb():
