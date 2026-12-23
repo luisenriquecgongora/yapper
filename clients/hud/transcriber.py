@@ -32,6 +32,8 @@ class TranscriptionClient:
         self._local_thread: Optional[threading.Thread] = None
         self._local_formatter: Any = None
         self._cleanup_formatters: dict[str, Any] = {}
+        # How the last text came about, for test recordings: "heard" and "cleaned_by".
+        self.last_details: dict[str, str] = {}
         self._context_text = ""
         self._context_key: tuple[str, str, str] | None = None
 
@@ -103,6 +105,7 @@ class TranscriptionClient:
             self.reset_context()
         self._context_key = key
         context = self._context_text if use_context else ""
+        self.last_details = {}
         # 1. First priority: HTTP API
         http_result = self._transcribe_via_http(wav_bytes, language, model, postprocess, vocabulary, context)
         if http_result is not None:
@@ -145,6 +148,7 @@ class TranscriptionClient:
                 if res.status_code == 200:
                     text = res.json().get("text", "")
                     if isinstance(text, str):
+                        self.last_details = {"heard": str(res.json().get("raw") or ""), "cleaned_by": "engine server"}
                         return text
             except Exception:
                 pass
@@ -254,7 +258,9 @@ class TranscriptionClient:
                 raw = await transcriber.transcribe(
                     pcm_bytes, language=language, **({"prompt": prompt} if prompt else {}),
                 )
-                return await formatter.format_transcript(raw, **({"vocabulary": vocabulary} if vocabulary else {}))
+                text = await formatter.format_transcript(raw, **({"vocabulary": vocabulary} if vocabulary else {}))
+                self.last_details = {"heard": raw, "cleaned_by": getattr(formatter, "last_method", "")}
+                return text
 
             loop = self._ensure_local_loop()
             future = asyncio.run_coroutine_threadsafe(run_direct(), loop)

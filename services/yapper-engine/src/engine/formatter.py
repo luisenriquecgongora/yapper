@@ -160,6 +160,8 @@ class FlowFormatter:
         self._resolved_model = None
         self._local_clients: Dict[Tuple[str, str], Any] = {}
         self._warming: Optional[asyncio.Task] = None
+        # What produced the last text: "off", "rules" (with the reason) or the model name.
+        self.last_method = ""
         self._last_target: Optional[LocalLLMTarget] = None
 
     def _resolve_client_config(self):
@@ -275,6 +277,7 @@ class FlowFormatter:
             return ""
 
         clean_input = raw_text.strip()
+        self.last_method = "off" if self._mode == "off" else "rules"
         if self._mode == "off":
             return clean_input
 
@@ -297,12 +300,17 @@ class FlowFormatter:
             cleaned = TRANSCRIPT_TAG_REGEX.sub("", result).strip().strip('"').strip("'").strip()
             if not _accept_llm_output(clean_input, cleaned):
                 logger.warning("LLM Flow output rejected by the guard; using the rule cleanup instead")
+                self.last_method = f"rules, because the answer of {model} was rejected"
                 return self._regex_fallback_cleanup(clean_input)
+            self.last_method = model
             return _finish_sentence(cleaned)
         except Exception as exc:
             logger.warning("LLM Flow post-processing fallback engaged due to error: %s", exc)
             if "timed out" in str(exc).lower() or isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
                 self._warm_up_after_timeout()
+                self.last_method = f"rules, because {model} was too slow"
+            else:
+                self.last_method = f"rules, because {model} failed"
             return self._regex_fallback_cleanup(clean_input)
 
     async def extract_action(self, raw_text: str, schema_json: Dict[str, Any]) -> Dict[str, Any]:
