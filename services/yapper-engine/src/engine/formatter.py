@@ -232,6 +232,21 @@ class FlowFormatter:
             return None, None
         return client, self._resolved_model or "gpt-4o-mini"
 
+    async def prepare(self) -> bool:
+        """Load the local cleanup model now, so the next text does not wait for it. False if there is none."""
+        target = await resolve_local_target()
+        if target is None:
+            return False
+        try:
+            client = self._local_client(target).with_options(timeout=LOCAL_WARM_UP_TIMEOUT_SECONDS)
+            await client.chat.completions.create(
+                model=target.model, messages=[{"role": "user", "content": "ok"}], max_tokens=1
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001 - the rules clean the text when the model cannot
+            logger.warning("Could not load local cleanup model %s: %s", target.model, exc)
+            return False
+
     def _warm_up_after_timeout(self) -> None:
         """After a local request timed out (usually a model still loading), finish loading it in the
         background so the next utterances are fast; the timed-out one already fell back to the rules."""

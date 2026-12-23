@@ -220,6 +220,13 @@ class TranscriptionClient:
 
         return self._run_on_loop(download_progress(model), timeout=45.0)
 
+    def prepare_cleanup(self) -> bool:
+        """Load the local cleanup model; call from a worker thread. True when it is ready to use."""
+        from src.engine.formatter import FlowFormatter
+
+        formatter = self._cleanup_formatters.setdefault("local_llm", FlowFormatter(mode="local_llm"))
+        return self._run_on_loop(formatter.prepare(), timeout=150.0)
+
     def release_models(self) -> None:
         """On closing: free the cleanup model unless another app uses it. Never raises or takes long."""
         try:
