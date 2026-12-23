@@ -1,4 +1,4 @@
-"""Choosing where speech models are saved, and opening Brainito, from the HUD settings."""
+"""Choosing where speech models are saved, and opening SyntheticBrain, from the HUD settings."""
 
 import sys
 from pathlib import Path
@@ -88,3 +88,16 @@ def test_open_brainito_starts_it_or_asks_once_where_it_is(monkeypatch, tmp_path)
     assert opened == [app, app]
     ask.assert_called_once()
     assert hud.brainito_app == str(app)
+
+
+def test_finds_the_renamed_app_before_an_old_brainito_install(monkeypatch, tmp_path):
+    monkeypatch.setattr(apps.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("PROGRAMFILES", raising=False)
+    old, new = (tmp_path / name / apps.BRAINITO_EXE for name in ("Brainito", "SyntheticBrain"))
+    old.parent.mkdir()
+    old.write_bytes(b"")
+    assert apps.find_brainito() == old
+    new.parent.mkdir()
+    new.write_bytes(b"")
+    assert apps.find_brainito() == new

@@ -54,7 +54,7 @@ CLEANUP_MODES = {
     "Automatic": "auto",
     "Off": "off",
     "Offline rules": "rules",
-    "Local (Synthetic Brain / Ollama)": "local_llm",
+    "Local (SyntheticBrain / Ollama)": "local_llm",
 }
 CLEANUP_HINTS = {
     "auto": "The engine decides: a cloud model if you set one up, otherwise the offline rules.",
@@ -799,12 +799,12 @@ class YapperDesktopHUD:
             fg=THEME["text_primary"], bg=THEME["bg_banner"], anchor="w",
         ).pack(fill="x")
         tk.Label(
-            box, text="They are managed in Brainito (Synthetic Brain), not here: download them and pick the active "
+            box, text="They are managed in SyntheticBrain, not here: download them and pick the active "
             "one there. Yapper uses whichever is active when cleanup is set to Local.",
             font=("Segoe UI", 8), fg=THEME["text_muted"], bg=THEME["bg_banner"],
             anchor="w", justify="left", wraplength=290,
         ).pack(fill="x", pady=(2, 6))
-        self._small_button(box, "Open Brainito", self._open_brainito).pack(anchor="w")
+        self._small_button(box, "Open SyntheticBrain", self._open_brainito).pack(anchor="w")
         self.brainito_label = tk.Label(
             box, text="", font=("Segoe UI", 7), fg=THEME["text_secondary"], bg=THEME["bg_banner"],
             anchor="w", justify="left", wraplength=290,
@@ -844,7 +844,7 @@ class YapperDesktopHUD:
         self.handsfree_setup_label = self._hint(page, "")
 
     # -------------------------------------------------------------------------
-    # Models folder, Brainito and hands-free setup
+    # Models folder, SyntheticBrain and hands-free setup
     # -------------------------------------------------------------------------
     def _sync_models_folder_label(self, note: str = "") -> None:
         self.models_dir_label.config(text=note or f"Models are saved in: {models_dir()}")
@@ -883,8 +883,8 @@ class YapperDesktopHUD:
     def _open_brainito(self) -> None:
         app = find_brainito(self.brainito_app)
         if app is None:
-            self.brainito_label.config(text="Brainito was not found. Choose its app file once and Yapper remembers it.")
-            chosen = filedialog.askopenfilename(parent=self.root, title="Where is the Brainito app?")
+            self.brainito_label.config(text="SyntheticBrain was not found. Choose its app file once and Yapper remembers it.")
+            chosen = filedialog.askopenfilename(parent=self.root, title="Where is the SyntheticBrain app?")
             if not chosen:
                 return
             app = Path(chosen)
@@ -892,12 +892,12 @@ class YapperDesktopHUD:
             self._save_settings()
         try:
             open_path(app)
-            self.brainito_label.config(text="Opening Brainito...")
+            self.brainito_label.config(text="Opening SyntheticBrain...")
         except OSError as exc:
-            logger.warning("Cannot open Brainito: %s", exc)
+            logger.warning("Cannot open SyntheticBrain: %s", exc)
             self.brainito_app = ""
             self._save_settings()
-            self.brainito_label.config(text="Could not open Brainito. Try again to choose its app file.")
+            self.brainito_label.config(text="Could not open SyntheticBrain. Try again to choose its app file.")
 
     def _refresh_handsfree_setup(self) -> None:
         from src.engine.wakeword import missing_setup  # the engine path was added by the models helpers

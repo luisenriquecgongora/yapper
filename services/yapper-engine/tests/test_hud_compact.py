@@ -113,8 +113,8 @@ def test_cleanup_controls_fit_settings_drawer(hud, monkeypatch):
     monkeypatch.setattr(hud, "_save_settings", MagicMock())
     hud.open_settings()
     hud.show_settings_tab("Cleanup")
-    hud._on_cleanup_changed("Local (Synthetic Brain / Ollama)")
-    hud.cleanup_status_label.config(text="Synthetic Brain: test-model")
+    hud._on_cleanup_changed("Local (SyntheticBrain / Ollama)")
+    hud.cleanup_status_label.config(text="SyntheticBrain: test-model")
     hud.root.update_idletasks()
     label = hud.cleanup_status_label
     assert label.winfo_ismapped()
