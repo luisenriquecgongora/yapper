@@ -156,6 +156,7 @@ class YapperDesktopHUD:
         self.ai_state = ""  # cleanup model: "loading", "ready", "asleep", "unavailable" or "" when not used
         self._ai_loading_since = 0.0
         self._ai_ready_generation = 0
+        self._stop_pending = False  # stop was pressed; the end of the last word is still arriving
         self._idle_notice = ""
         self._samples_delete_confirm = False
         self.models_folder = str(saved.get("models_dir") or "")
@@ -2717,7 +2718,7 @@ class YapperDesktopHUD:
         self._pulse_tick()
 
     def _pulse_tick(self) -> None:
-        if not self.recorder.is_recording:
+        if not self.recorder.is_recording or self._stop_pending:
             return
         self._pulse_state = not self._pulse_state
         fill_col = THEME["accent_red_hover"] if self._pulse_state else THEME["accent_red"]
@@ -2728,6 +2729,7 @@ class YapperDesktopHUD:
     def cancel_recording(self) -> None:
         if not self.recorder.is_recording:
             return
+        self._stop_pending = False
         self.recorder.cancel()
         self.cancel_btn.pack_forget()
 
@@ -2738,6 +2740,18 @@ class YapperDesktopHUD:
         self.root.after(700, self._reset_ui_idle)
 
     def stop_recording(self) -> None:
+        """Stop after a short tail: what was said just before the key press has not arrived yet."""
+        if not self.recorder.is_recording or self._stop_pending:
+            return
+        self._stop_pending = True
+        self.orb_btn.itemconfig(self.orb_circle, fill=THEME["accent_amber"], outline=THEME["accent_amber_border"])
+        self.title_label.config(text="Finishing...", fg=THEME["accent_amber"])
+        self.root.after(self.recorder.tail_ms(), self._finish_recording)
+
+    def _finish_recording(self) -> None:
+        if not self._stop_pending:
+            return
+        self._stop_pending = False
         if not self.recorder.is_recording:
             return
 
