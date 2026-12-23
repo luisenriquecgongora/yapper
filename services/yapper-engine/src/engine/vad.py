@@ -29,6 +29,9 @@ class SileroVAD:
     Accepts 16kHz 16-bit mono PCM chunks and returns speech probability in [0.0, 1.0].
     """
 
+    WINDOW_SAMPLES = 512  # 32 ms at 16 kHz
+    CONTEXT_SAMPLES = 64
+
     def __init__(
         self,
         model_path: Optional[str] = None,
@@ -46,6 +49,13 @@ class SileroVAD:
         self._state_v5: np.ndarray = np.zeros((2, 1, 128), dtype=np.float32)
         self._h_v4: np.ndarray = np.zeros((2, 1, 64), dtype=np.float32)
         self._c_v4: np.ndarray = np.zeros((2, 1, 64), dtype=np.float32)
+
+        # Silero v5 needs the last 64 samples of the previous window in front of each window;
+        # without them it scores clear speech as silence.
+        self._context: np.ndarray = np.zeros(self.CONTEXT_SAMPLES, dtype=np.float32)
+        # Samples left over when a chunk is not a multiple of the window, used by the next call.
+        self._pending: np.ndarray = np.zeros(0, dtype=np.float32)
+        self._last_prob: float = 0.0
 
         # Fallback energy baseline
         self._noise_floor: float = 0.01
@@ -112,6 +122,9 @@ class SileroVAD:
         self._state_v5.fill(0)
         self._h_v4.fill(0)
         self._c_v4.fill(0)
+        self._context.fill(0)
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._last_prob = 0.0
 
     def pcm_to_float32(self, pcm_bytes: bytes) -> np.ndarray:
         """Convert raw 16-bit signed PCM byte stream to normalized float32 array in [-1.0, 1.0]."""
@@ -129,7 +142,8 @@ class SileroVAD:
     def process_chunk(self, chunk_pcm: bytes) -> float:
         """Evaluate a raw 16kHz PCM audio chunk and return the speech probability [0.0, 1.0].
 
-        Accepts any buffer size; pads or splits in standard 512-sample (32ms) windows for the model.
+        Accepts any buffer size; the model sees consecutive 512-sample (32ms) windows, and an incomplete
+        window waits for the next call. A chunk that completes no window repeats the last probability.
         """
         audio = self.pcm_to_float32(chunk_pcm)
         if len(audio) == 0:
@@ -150,20 +164,25 @@ class SileroVAD:
             return float(np.clip(prob, 0.0, 1.0))
 
         # Standard window for Silero is 512 samples at 16kHz
-        window_size = 512
-        if len(audio) < window_size:
-            audio = np.pad(audio, (0, window_size - len(audio)))
+        window_size = self.WINDOW_SAMPLES
+        audio = np.concatenate([self._pending, audio])
+        complete = len(audio) - len(audio) % window_size
+        self._pending = audio[complete:].copy()
+        if complete == 0:
+            return self._last_prob
 
         # Process in 512 sample windows and take maximum speech probability
         max_prob = 0.0
         sr_tensor = np.array(self.sample_rate, dtype=np.int64)
 
-        for i in range(0, len(audio), window_size):
+        for i in range(0, complete, window_size):
             window = audio[i : i + window_size]
-            if len(window) < window_size:
-                window = np.pad(window, (0, window_size - len(window)))
-
-            window_tensor = np.expand_dims(window, axis=0)  # Shape: (1, 512)
+            if self.is_v5:
+                model_input = np.concatenate([self._context, window])
+                self._context = window[-self.CONTEXT_SAMPLES :].copy()
+            else:
+                model_input = window
+            window_tensor = np.expand_dims(model_input, axis=0)  # (1, 576) for v5, (1, 512) for v4
 
             try:
                 if self.is_v5:
@@ -187,6 +206,7 @@ class SileroVAD:
                     self._c_v4 = c
                     prob = float(out[0][0])
 
+                self._last_prob = float(np.clip(prob, 0.0, 1.0))
                 if prob > max_prob:
                     max_prob = prob
             except Exception as run_err:
