@@ -138,3 +138,27 @@ async def test_download_runs_in_the_gateway_and_reports_progress_and_errors(gate
     gateway["pulls"]["new:1b"] = {"status": "error", "error": "disk full"}
     state = await download_progress("new:1b")
     assert (state.active, state.error) == (False, "disk full")
+
+
+def test_suggests_only_models_that_suit_cleanup_on_this_computer():
+    def entry(name, **changes):
+        return {"name": name, "size_gb": 2.0, "license": "MIT", "category": "fast", "fit": "fits_gpu",
+                "thinking": False, **changes}
+
+    data = {
+        "catalog": [
+            entry("good:3b", size_gb=2.5), entry("llama3.2:3b"), entry("qwen2.5:1.5b"),
+            entry("big:12b", fit="slow"), entry("thinks:4b", thinking=True), entry("code:3b", category="code"),
+            entry("paper:3b", license="Research License, non-commercial"),
+        ],
+        "installed": [
+            {"name": "mine:1b", "size": 1.2e9, "fit": "fits_gpu"},
+            {"name": "some-coder:3b", "size": 1.9e9, "fit": "fits_gpu"},
+            {"name": "blocked:1b", "size": 1e9, "fit": "fits_gpu"},
+            {"name": "nomic-embed-text", "size": 3e8, "fit": "fits_gpu"},
+        ],
+    }
+    found = shared_models._suggest(data, blocked=["blocked:1b"])
+    assert [(s.name, s.tested) for s in found] == [
+        ("qwen2.5:1.5b", True), ("mine:1b", False), ("llama3.2:3b", True), ("good:3b", False),
+    ]

@@ -6,7 +6,7 @@ to make that model active. Every app that uses the active model therefore sees t
 
 import time
 from dataclasses import dataclass
-from typing import List
+from typing import Any, Dict, List, Tuple
 
 import httpx
 
@@ -27,13 +27,21 @@ class Recommendation:
     name: str
     size: str
     note: str
+    tested: bool = True
 
 
 # Measured on 2026-12-23 with 18 dictated sentences through Yapper's own prompt and guard, next to
 # llama3.2:3b and gemma3:1b: fewest changes of meaning and fastest. Its license is Apache 2.0.
 RECOMMENDED = Recommendation(
-    name="qwen2.5:1.5b", size="1 GB", note="Fastest and most accurate of the small models we tested. English only.",
+    name="qwen2.5:1.5b", size="1 GB", note="Best pick: fastest and most accurate in our test. English only.",
 )
+# The other models of that test, so that a suggestion says what is known instead of "untested".
+TEST_NOTES = {
+    "llama3.2:3b": "Tested: slower, and changed the meaning more often than the best pick.",
+    "gemma3:1b": "Tested: less accurate than the best pick.",
+}
+UNTESTED_NOTE = "Should run well on this computer, but we have not tested it for cleanup."
+MAX_SUGGESTIONS = 5
 
 
 @dataclass(frozen=True)
@@ -49,6 +57,8 @@ class SharedModels:
     usable: List[str]
     # Installed, but the license forbids commercial use (see POSTPROCESS_LLM_COMMERCIAL_ONLY).
     blocked: List[str]
+    # The recommended model first, then others that should work on this computer.
+    suggestions: Tuple[Recommendation, ...] = (RECOMMENDED,)
 
 
 def _client() -> httpx.AsyncClient:
@@ -66,6 +76,34 @@ async def _allowed(model: str) -> bool:
     return await local_llm.model_allowed(f"{base_url}/ollama", model, headers=headers)
 
 
+def _suggest(data: Dict[str, Any], blocked: List[str]) -> Tuple[Recommendation, ...]:
+    """Models from SyntheticBrain's catalog and disk that suit cleanup on this computer.
+
+    Dictation needs a quick, literal rewrite: the model has to fit on the graphics card, answer without
+    a thinking phase, and not be a coding model.
+    """
+    found: Dict[str, float] = {}
+    for entry in data.get("catalog", []):
+        license_ok = local_llm.license_allows_commercial(str(entry.get("license") or ""))
+        if license_ok and entry.get("category") != "code":
+            found.update(_fitting(entry, float(entry.get("size_gb") or 0)))
+    for entry in data.get("installed", []):
+        if local_llm.is_chat_model(entry):
+            found.update(_fitting(entry, float(entry.get("size") or 0) / 1e9))
+    others = [
+        Recommendation(name, f"{size:.1f} GB", TEST_NOTES.get(name, UNTESTED_NOTE), tested=name in TEST_NOTES)
+        for name, size in sorted(found.items(), key=lambda item: item[1])
+        if name != RECOMMENDED.name and name not in blocked
+    ]
+    return (RECOMMENDED, *others[: MAX_SUGGESTIONS - 1])
+
+
+def _fitting(entry: Dict[str, Any], size_gb: float) -> Dict[str, float]:
+    name = str(entry.get("name") or "")
+    suits = entry.get("fit") == "fits_gpu" and not entry.get("thinking") and "coder" not in name.lower()
+    return {name: size_gb} if name and suits else {}
+
+
 async def list_shared_models() -> SharedModels:
     """Chat models installed in SyntheticBrain, and which one is active."""
     async with _client() as http:
@@ -81,7 +119,8 @@ async def list_shared_models() -> SharedModels:
     usable, blocked = [], []
     for name in names:
         (usable if await _allowed(name) else blocked).append(name)
-    return SharedModels(active=str(data.get("active") or ""), usable=usable, blocked=blocked)
+    return SharedModels(active=str(data.get("active") or ""), usable=usable, blocked=blocked,
+                        suggestions=_suggest(data, blocked))
 
 
 def _download(pulls: dict, model: str) -> Download:
