@@ -108,7 +108,7 @@ This automated script checks your:
 ---
 
 ### 7. Port 8000 Already in Use (`yapper-engine`)
-- **Symptom**: `ERROR: [Errno 10048] error while attempting to bind on address ('0.0.0.0', 8000)`.
+- **Symptom**: `ERROR: [Errno 10048] error while attempting to bind on address ('127.0.0.1', 8000)`.
 - **Root Cause**: A previous instance or Docker container is already bound to port 8000.
 - **Fix**:
   - **Windows**: `netstat -ano | findstr :8000` $\to$ `taskkill /PID <PID> /F`
