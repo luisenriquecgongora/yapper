@@ -21,7 +21,10 @@ class Settings(BaseSettings):
 
     # Server binding
     PORT: int = Field(default=8000, description="Port to bind the HTTP and WebSocket server")
-    HOST: str = Field(default="0.0.0.0", description="Host interface to bind")
+    HOST: str = Field(
+        default="127.0.0.1",
+        description="Host interface to bind. Use 0.0.0.0 only to accept other devices on the network",
+    )
     LOG_LEVEL: str = Field(default="INFO", description="Logging level")
 
     # Speech-to-Text inference provider
