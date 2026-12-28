@@ -4,6 +4,6 @@ pynput>=1.8.2
 
 # Numerical buffer & HTTP client
 # Keep this loose: numpy 2.5 needs Python 3.12, while the release build and many Macs have 3.11.
-numpy>=1.26.0
+numpy>=2.5.5
 requests>=2.34.2
 truststore>=0.10.5
